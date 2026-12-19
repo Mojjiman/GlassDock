@@ -458,6 +458,7 @@ impl App {
         stop_timer(self.host, RENEW);
         if self.dock.outdated(&self.store.now)? {
             self.close_flyout()?;
+            self.dock.forget_wallpaper();
             self.dock.rebuild(&self.store.now, &self.items)?;
             self.show_badges()?;
         } else {

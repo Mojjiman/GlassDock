@@ -89,6 +89,10 @@ pub struct Settings {
 
     /// "liquidGlass" | "frosted" | "clear" | "midnight" | "black" | "white"
     pub style: String,
+    /// How much of what lies behind shows through styles of glass, in percent; 50 is the style as it is meant.
+    pub transparency: f64,
+    /// The same for menus, flyouts and the settings window.
+    pub window_transparency: f64,
     /// The user's own accent colour as hex; none means the one set in Windows.
     pub accent: Option<String>,
     /// "system" | "light" | "dark"
@@ -196,6 +200,8 @@ impl Settings {
                 win_key_ms: ms("autoHide.winKeyLingerMs", 1200.0),
             },
             style: text("appearance.style", "liquidGlass"),
+            transparency: exact("appearance.glass.transparency", 50.0),
+            window_transparency: exact("appearance.glass.windowTransparency", 50.0),
             accent: all.get("appearance.accentColor").text().map(Into::into),
             theme: text("appearance.theme", "system"),
             animations: flag("appearance.animations", true),

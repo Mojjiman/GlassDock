@@ -47,6 +47,19 @@ pub struct Look {
     pub dark: bool,
     /// Windows lets surfaces be seen through.
     pub clear: bool,
+    /// Of menus and flyouts, in percent.
+    pub window_transparency: f64,
+}
+
+/// The styles that can be seen through.
+const GLASS: [&str; 4] = ["liquidGlass", "frosted", "clear", "midnight"];
+/// The dock's tint where everything and where little shows through.
+const DOCK_TINTS: [u8; 2] = [0, 0xC8];
+/// That of menus and windows, which have small writing on them.
+const WINDOW_TINTS: [u8; 2] = [0x48, 0xF0];
+
+pub fn is_glass(style: &str) -> bool {
+    GLASS.contains(&style)
 }
 
 impl Look {
@@ -72,7 +85,7 @@ impl Look {
         let opaque = if dark { "black" } else { "white" };
         let style = match settings.style.as_str() {
             // Transparency effects are off in Windows: the user wants plain surfaces.
-            "liquidGlass" | "frosted" | "clear" | "midnight" if !glass => opaque,
+            style if is_glass(style) && !glass => opaque,
             style => style,
         };
         let plain = Self {
@@ -87,6 +100,7 @@ impl Look {
             active: accent,
             dark: true,
             clear: glass,
+            window_transparency: settings.window_transparency,
         };
         let mut look = match style {
             "liquidGlass" => Self {
@@ -137,6 +151,11 @@ impl Look {
             },
             _ => plain,
         };
+        if is_glass(style) {
+            look.tint = thinned(look.tint, settings.transparency, DOCK_TINTS);
+            let rest = [0, look.sheen.A];
+            look.sheen = thinned(look.sheen, settings.transparency, rest);
+        }
         look.active = match settings.active_indicator.as_str() {
             "accent" => accent,
             "foreground" => look.text,
@@ -145,6 +164,18 @@ impl Look {
         };
         look
     }
+}
+
+/// A tint by the transparency in percent: as it is at 50, with the first alpha at 100 and the second at 0.
+fn thinned(tint: Color, percent: f64, [least, most]: [u8; 2]) -> Color {
+    let way = (percent / 50.0 - 1.0).clamp(-1.0, 1.0) as f32;
+    let to = if way < 0.0 { most } else { least };
+    mix(tint, fade(tint, to), way.abs())
+}
+
+/// The tint of a menu or a window over what is blurred behind it.
+pub fn window_tint(tint: Color, percent: f64) -> Color {
+    thinned(tint, percent, WINDOW_TINTS)
 }
 
 /// The settings' own choice, or else that of Windows under this name.
@@ -170,11 +201,6 @@ pub fn mix(from: Color, to: Color, share: f32) -> Color {
         part(from.G, to.G),
         part(from.B, to.B),
     )
-}
-
-/// The light end of a button in this colour, which is the dark end.
-pub fn lit(colour: Color) -> Color {
-    mix(colour, fade(WHITE, colour.A), 0.22)
 }
 
 /// A colour's hue, saturation and lightness, each from 0 to 1.
@@ -304,6 +330,21 @@ mod tests {
         assert!(!plain.lens && !plain.backdrop && plain.tint.A == 0xF2);
         let midnight = look(r#"{ "appearance": { "style": "midnight" } }"#, false, true);
         assert!(midnight.dark && midnight.text == WHITE);
+        let thin = |percent: u32| {
+            let json =
+                format!(r#"{{ "appearance": {{ "glass": {{ "transparency": {percent} }} }} }}"#);
+            look(&json, true, true)
+        };
+        assert_eq!(thin(50), look("{}", true, true));
+        assert_eq!(
+            (thin(0).tint.A, thin(100).tint.A),
+            (DOCK_TINTS[1], DOCK_TINTS[0])
+        );
+        assert!(thin(80).tint.A < thin(50).tint.A && thin(50).tint.A < thin(20).tint.A);
+        let tint = argb(0xA0, 1, 2, 3);
+        assert_eq!(window_tint(tint, 50.0), tint);
+        let ends = [100.0, 0.0].map(|percent| window_tint(tint, percent).A);
+        assert_eq!(ends, WINDOW_TINTS);
         let marks = r##"{ "appearance": { "accentColor": "#FF0000" }, "apps": { "activeIndicatorColor": "foreground" } }"##;
         let marks = look(marks, false, true);
         assert_eq!((marks.accent, marks.active), (rgb(255, 0, 0), INK));

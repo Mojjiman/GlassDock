@@ -10,6 +10,7 @@ use crate::look::{Look, argb, fade};
 use crate::metrics::*;
 use crate::motion::{self, Ease};
 use crate::shell::Icon;
+use std::rc::Rc;
 use windows::Foundation::Numerics::{Vector2, Vector3};
 use windows::UI::Color;
 use windows::UI::Composition::*;
@@ -115,7 +116,7 @@ struct Tile {
 
 /// The lens, drawn in three pieces: between the pill's ends it only depends on the place across the dock.
 struct Glass {
-    lens: Lens,
+    lens: Rc<Lens>,
     layer: ContainerVisual,
     straight: SpriteVisual,
     clip: InsetClip,
@@ -140,6 +141,8 @@ pub struct Scene {
     /// What lies behind the window, blurred by DWM.
     frost: Option<(SpriteVisual, CompositionRoundedRectangleGeometry)>,
     chrome: ShapeVisual,
+    tint: CompositionColorBrush,
+    sheen: CompositionSpriteShape,
     shapes: Vec<(CompositionRoundedRectangleGeometry, f32)>,
     tiles_layer: ContainerVisual,
     marker: SpriteVisual,
@@ -177,13 +180,10 @@ impl Scene {
             let (x, y) = metrics.edge.point(slant, 1.0);
             size(x, y)
         };
-        let stops = |of: &[(f32, u8)], colour: Color| -> Vec<(f32, Color)> {
-            let part = |by: u8| fade(colour, colour.A.checked_div(by).unwrap_or(0));
-            of.iter().map(|(at, by)| (*at, part(*by))).collect()
-        };
-        shape(0.0)?.SetFillBrush(&compositor.CreateColorBrushWithColor(look.tint)?)?;
-        let sheen = gradient(compositor, &stops(&SHEEN, look.sheen), across(0.0))?;
-        shape(0.0)?.SetFillBrush(&sheen)?;
+        let tint = compositor.CreateColorBrushWithColor(look.tint)?;
+        shape(0.0)?.SetFillBrush(&tint)?;
+        let sheen = shape(0.0)?;
+        sheen.SetFillBrush(&sheen_brush(compositor, &look, &metrics)?)?;
         // A stroke is centred on its outline, a border lies inside it.
         let rim = shape(RIM_INSET_DIP + RIM_DIP / 2.0)?;
         rim.SetStrokeBrush(&gradient(compositor, &stops(&RIM, look.rim), across(0.35))?)?;
@@ -249,6 +249,8 @@ impl Scene {
             lens: None,
             frost,
             chrome,
+            tint,
+            sheen,
             shapes,
             tiles_layer,
             marker,
@@ -258,12 +260,20 @@ impl Scene {
         })
     }
 
+    /// Glass that lets more or less through, and is the same in everything else.
+    pub fn thin(&mut self, look: Look) -> Result<()> {
+        self.look = look;
+        self.tint.SetColor(look.tint)?;
+        let sheen = sheen_brush(&self.compositor, &look, &self.metrics)?;
+        self.sheen.SetFillBrush(&sheen)
+    }
+
     pub fn root(&self) -> &ContainerVisual {
         &self.root
     }
 
     /// The glass over the wallpaper under the band; it starts out invisible. The place must be set before.
-    pub fn set_lens(&mut self, lens: Option<Lens>) -> Result<()> {
+    pub fn set_lens(&mut self, lens: Option<Rc<Lens>>) -> Result<()> {
         if let Some(old) = self.lens.take() {
             self.stage.Children()?.Remove(&old.layer)?;
         }
@@ -810,6 +820,21 @@ impl Scene {
         }
         Ok(seen)
     }
+}
+
+fn stops(of: &[(f32, u8)], colour: Color) -> Vec<(f32, Color)> {
+    let part = |by: u8| fade(colour, colour.A.checked_div(by).unwrap_or(0));
+    of.iter().map(|(at, by)| (*at, part(*by))).collect()
+}
+
+/// The light that falls into the glass from its edge.
+fn sheen_brush(
+    compositor: &Compositor,
+    look: &Look,
+    metrics: &Metrics,
+) -> Result<CompositionLinearGradientBrush> {
+    let (x, y) = metrics.edge.point(0.0, 1.0);
+    gradient(compositor, &stops(&SHEEN, look.sheen), size(x, y))
 }
 
 /// The live backdrop with round corners.

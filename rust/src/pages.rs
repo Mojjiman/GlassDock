@@ -24,6 +24,7 @@ pub const PAGES: [(&str, &str); 7] = [
 const SCALES: (f64, f64) = (1.1, 2.0);
 const GAPS: (f64, f64) = (0.0, 40.0);
 const SPACINGS: (f64, f64) = (0.0, 24.0);
+const PERCENT: (f64, f64) = (0.0, 100.0);
 /// Accent colours to choose from, between Windows' own and the user's.
 pub const ACCENTS: [&str; 5] = ["#8B5CF6", "#EC4899", "#EF4444", "#F59E0B", "#22C55E"];
 pub const ACCENT_PATH: &str = "appearance.accentColor";
@@ -68,6 +69,7 @@ pub enum Control {
         value: f64,
         range: (f64, f64),
         step: f64,
+        unit: &'static str,
     },
     /// Pictures of the glass styles.
     Styles(String),
@@ -124,12 +126,9 @@ impl Strip {
 
 impl Control {
     /// How a number is written next to its slider.
-    pub fn written(value: f64, step: f64) -> String {
-        if step < 1.0 {
-            format!("{value:.1}배")
-        } else {
-            format!("{value:.0}")
-        }
+    pub fn written(value: f64, step: f64, unit: &str) -> String {
+        let digits = usize::from(step < 1.0);
+        format!("{value:.digits$}{unit}")
     }
 }
 
@@ -214,15 +213,49 @@ fn appearance(s: &Settings, own: bool) -> Vec<Block> {
         None if accent.is_none() => 0,
         None => ACCENTS.len() + 1,
     };
+    let (clear, glass) = (look::transparency(), look::is_glass(&s.style));
+    let why = match (clear, glass) {
+        (false, _) => "Windows 설정에서 투명 효과가 꺼져 있어요.",
+        (_, false) => "이 스타일은 뒤가 비치지 않아요.",
+        _ => "높일수록 도크 뒤가 더 잘 비쳐요.",
+    };
     let always = |control| Knob { control, on: true };
     let mut page = vec![
         Block::Preview,
         Block::Section("유리 스타일"),
         card("유리 스타일", "", Styles(s.style.clone())),
+        card_if(
+            clear && glass,
+            "도크 투명도",
+            why,
+            Number {
+                path: "appearance.glass.transparency",
+                value: s.transparency,
+                range: PERCENT,
+                step: 1.0,
+                unit: "%",
+            },
+        ),
+        card_if(
+            clear,
+            "메뉴와 창 투명도",
+            if clear {
+                "볼륨이나 AI 같은 세부 창과 이 설정창에도 적용돼요."
+            } else {
+                why
+            },
+            Number {
+                path: "appearance.glass.windowTransparency",
+                value: s.window_transparency,
+                range: PERCENT,
+                step: 1.0,
+                unit: "%",
+            },
+        ),
         Block::Section("색"),
         card(
             "밝기",
-            "도크와 메뉴, 설정창에 같이 적용돼요.",
+            "",
             Choice("appearance.theme", s.theme.clone(), themes),
         ),
         card(
@@ -238,17 +271,14 @@ fn appearance(s: &Settings, own: bool) -> Vec<Block> {
             Strip(self::Strip::Light, now),
             Hex(now),
         ];
-        page.push(card_of(
-            "직접 고르기",
-            "색과 밝기를 끌어서 골라요. 색 번호를 써도 돼요.",
-            knobs.map(always).into(),
-        ));
+        page.push(card_of("직접 고르기", "", knobs.map(always).into()));
     }
     let grows = Number {
         path: "appearance.magnification.maxScale",
         value: s.magnified,
         range: SCALES,
         step: 0.1,
+        unit: "배",
     };
     let grows = Knob {
         control: grows,
@@ -258,7 +288,7 @@ fn appearance(s: &Settings, own: bool) -> Vec<Block> {
         Block::Section("움직임"),
         card(
             "움직임 효과",
-            "앱을 열 때 아이콘이 통통 튀고, 도크가 부드럽게 움직여요.",
+            "아이콘이 튀고 도크가 부드럽게 움직여요.",
             Switch("appearance.animations", s.animations),
         ),
         card_of(
@@ -289,12 +319,12 @@ fn dock(s: &Settings) -> Vec<Block> {
     vec![
         card(
             "도크 위치",
-            "도크의 빈 곳을 잡고 끌어서 옮길 수도 있어요.",
+            "도크의 빈 곳을 잡고 끌어도 옮겨져요.",
             Choice("dock.edge", edge.name().into(), edges),
         ),
         card(
             "도크 모양",
-            "가운데 떠 있는 알약, 또는 화면 끝에서 끝까지 이어진 막대예요.",
+            "막대는 화면 끝에서 끝까지 이어져요.",
             Choice(
                 "dock.shape",
                 if bar { "bar" } else { "pill" }.into(),
@@ -309,68 +339,74 @@ fn dock(s: &Settings) -> Vec<Block> {
         card_if(
             !bar,
             "화면 끝과의 간격",
-            "도크를 화면 끝에서 얼마나 띄울지 정해요. 꽉 찬 막대는 띄우지 않아요.",
+            if bar {
+                "막대는 화면 끝에 붙어 있어요."
+            } else {
+                ""
+            },
             Number {
                 path: "dock.edgeGapDip",
                 value: s.edge_gap,
                 range: GAPS,
                 step: 1.0,
+                unit: "",
             },
         ),
         card(
             "아이콘 사이 간격",
-            "아이콘끼리 얼마나 띄울지 정해요.",
+            "",
             Number {
                 path: "dock.itemSpacingDip",
                 value: s.metrics.spacing.into(),
                 range: SPACINGS,
                 step: 1.0,
+                unit: "",
             },
         ),
         card(
             "마우스를 올리면 앱 이름 보기",
-            "아이콘 위에 작은 이름표가 떠요.",
+            "",
             Switch("dock.showLabelsOnHover", s.labels),
         ),
         card(
             "도크 잠그기",
-            "실수로 아이콘을 옮기거나 빼지 않게 막아요.",
+            "아이콘을 실수로 옮기거나 빼지 않게 해요.",
             Switch("dock.locked", s.locked),
         ),
         Block::Section("숨기기"),
         card(
             "도크 자동으로 숨기기",
-            "안 쓸 때는 화면 밖으로 숨어요. 마우스를 화면 끝에 대거나 Win 키를 누르면 다시 나와요.",
+            "마우스를 화면 끝에 대거나 Win 키를 누르면 나와요.",
             Switch("autoHide.enabled", hides),
         ),
         card_if(
             hides,
             "도크 자리에 마우스만 가져가도 나오기",
-            "화면 끝까지 안 내려도, 도크가 있던 자리에 마우스를 잠깐 두면 나와요. 자동으로 숨기기를 켜야 쓸 수 있어요.",
+            "화면 끝까지 안 내려도 돼요. 자동으로 숨기기를 켜야 쓸 수 있어요.",
             Switch("autoHide.revealOnDockArea", s.auto_hide.on_dock_area),
         ),
         card(
             "전체 화면에서 도크 숨기기",
-            "게임이나 영상을 전체 화면으로 볼 때 도크를 숨겨요. Win 키를 누르면 다시 나와요.",
+            "게임이나 영상을 볼 때 숨겨요. Win 키를 누르면 나와요.",
             Switch("fullscreen.hideDock", s.hide_in_fullscreen),
         ),
         Block::Section("최대화한 창"),
         card_if(
             !hides,
             "창이 도크를 가리지 않게 하기",
-            "켜면 최대화한 창이 도크 바로 위에서 멈춰요. 끄면 창이 도크 뒤까지 꽉 차요. 자동으로 숨기기를 켜면 쓰지 않아요.",
+            "최대화한 창이 도크 바로 앞에서 멈춰요. 자동으로 숨기기를 켜면 쓰지 않아요.",
             Switch("dock.reserveSpace", s.reserve_space),
         ),
         card_if(
             s.reserve_space && !hides,
             "최대화했을 때 도크 양옆 채우기",
-            "창을 최대화하면 도크 양옆으로 배경화면이 조금 보여요. 그 자리를 유리 띠로 채워서 작업 표시줄처럼 보이게 해요. 바로 위 설정이 켜져 있어야 쓸 수 있어요.",
+            "양옆에 보이는 배경화면을 유리 띠로 채워요. 바로 위 설정이 켜져 있어야 해요.",
             Switch("dock.fillMaximizedBand", s.fill_band),
         ),
         Block::Section("시계"),
         card(
             "오전/오후로 보기",
-            "끄면 14:30처럼 24시간으로 보여요.",
+            "끄면 14:30처럼 보여요.",
             Switch("clock.hour12", s.clock.hour12),
         ),
         card(
@@ -399,17 +435,17 @@ fn apps(s: &Settings) -> Vec<Block> {
         ),
         card(
             "창이 여러 개인 앱을 누르면",
-            "창 미리보기를 보여 주거나, 다음 창으로 바로 넘어가요.",
+            "",
             Choice("apps.multiWindowClick", click.into(), clicks),
         ),
         card(
             "실행 중인 앱 표시",
-            "켜져 있는 앱 아이콘 아래에 작은 표시가 보여요.",
+            "켜져 있는 앱 아래에 점이 보여요.",
             Switch("apps.showRunningIndicator", s.show_indicator),
         ),
         card(
             "지금 쓰는 앱 표시 색",
-            "지금 보고 있는 앱 아래 긴 막대의 색이에요. 배경화면에 묻혀 잘 안 보이면 바꿔 보세요.",
+            "앱 아래 막대가 배경에 묻히면 바꿔 보세요.",
             Choice(
                 "apps.activeIndicatorColor",
                 s.active_indicator.clone(),
@@ -418,7 +454,7 @@ fn apps(s: &Settings) -> Vec<Block> {
         ),
         card(
             "알림 배지 보기",
-            "디스코드·텔레그램처럼 새 메시지가 오면 아이콘에 작은 표시가 붙어요.",
+            "새 메시지가 오면 아이콘에 숫자나 점이 붙어요.",
             Switch("apps.showBadges", s.show_badges),
         ),
     ]
@@ -483,7 +519,7 @@ fn general(s: &Settings, update: &UpdateCard) -> Vec<Block> {
     vec![
         card(
             "컴퓨터를 켜면 자동으로 실행",
-            "Windows에 로그인하면 GlassDock도 같이 켜져요.",
+            "",
             Switch("general.launchAtStartup", s.launch_at_startup),
         ),
         card(
@@ -498,7 +534,7 @@ fn general(s: &Settings, update: &UpdateCard) -> Vec<Block> {
         ),
         card(
             "새 버전 알림 받기",
-            "새 버전이 나오면 도크에 알려 줘요. 설치는 직접 누를 때만 해요.",
+            "설치는 직접 누를 때만 해요.",
             Switch("general.checkForUpdates", s.check_for_updates),
         ),
     ]
@@ -632,6 +668,9 @@ mod tests {
         let hides = r#"{ "autoHide": { "enabled": true } }"#;
         assert!(!on(hides, "창이 도크를 가리지 않게 하기"));
         assert!(!on(r#"{ "dock": { "shape": "bar" } }"#, "화면 끝과의 간격"));
+        let black = r#"{ "appearance": { "style": "black" } }"#;
+        assert!(!on(black, "도크 투명도"));
+        assert!(on(black, "메뉴와 창 투명도"));
     }
 
     #[test]

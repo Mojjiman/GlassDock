@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Interface, Result};
 
 /// Glass has corners this round, in DIP.
-pub const GLASS_RADIUS: f32 = 18.0;
+pub const GLASS_RADIUS: f32 = 14.0;
 /// How far its shadow reaches, and how much lower it lies.
 const SHADOW: f32 = 18.0;
 const SHADOW_DROP: f32 = 3.0;

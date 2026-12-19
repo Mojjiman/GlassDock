@@ -3,13 +3,11 @@
 use super::Action;
 use crate::ai::{self, Limit, Tool, Usage};
 use crate::audio::{Level, Program};
-use crate::flyout::{
-    CARD_GAP, CARD_RADIUS, FAINT, MUTED, PADDING, Sheet, Slider, Touch, Ui, icon_button_area,
-};
+use crate::flyout::{FAINT, MUTED, PADDING, RULE, Sheet, Slider, Touch, Ui, icon_button_area};
 use crate::images::Images;
 use crate::look::fade;
 use crate::media::{Command, Line, Track};
-use crate::paint::{Area, Fill, Font, Painter, Wrap, bold, icons, plain};
+use crate::paint::{Area, Font, Painter, Wrap, bold, icons, plain};
 use crate::shell::{Icon, Picture, Source};
 use crate::widgets::{self, NEXT, NOTE, PAUSE, PLAY, PREVIOUS, VOLUME_FULL, ai_badge, percent};
 use crate::{log, when};
@@ -28,7 +26,7 @@ const LINE: u8 = 0x26;
 
 /// A program's icon beside its slider.
 const APP_ICON: f32 = 22.0;
-const APP_BAR: f32 = 8.0;
+const APP_BAR: f32 = 5.0;
 const APP_HIT: f32 = 24.0;
 const APP_TEXT: f32 = 12.0;
 const APP_TEXT_HIGH: f32 = 16.0;
@@ -64,18 +62,15 @@ fn level_fill(ui: &Ui, level: &Level) -> Color {
 
 // ---- the volume -----------------------------------------------------------------------------------------
 
-/// Between a card's edge and what is on it.
-const INSET: f32 = 14.0;
-const VOLUME_WIDTH: f32 = 304.0;
+const INSET: f32 = 4.0;
+const VOLUME_WIDTH: f32 = 288.0;
 const VOLUME_BUTTON: f32 = 36.0;
 const VOLUME_GLYPH: f32 = 15.0;
 const VOLUME_TEXT: f32 = 15.0;
-const VOLUME_BAR: f32 = 32.0;
-const VOLUME_HIT: f32 = 40.0;
-const VOLUME_GAP: f32 = 8.0;
-const OUTPUT: f32 = 12.0 + VOLUME_BUTTON + VOLUME_GAP + VOLUME_HIT + 8.0;
-const MIXER_ABOVE: f32 = 12.0 + APP_TEXT_HIGH + 4.0;
-const MIXER_BELOW: f32 = 6.0;
+const VOLUME_BAR: f32 = 20.0;
+const VOLUME_HIT: f32 = 30.0;
+const VOLUME_GAP: f32 = 6.0;
+const OUTPUT: f32 = INSET + VOLUME_BUTTON + VOLUME_GAP + VOLUME_HIT;
 const MIXER_MOST: f32 = 320.0;
 const MIXER_ROW: f32 = 4.0 + APP_TEXT_HIGH + 2.0 + APP_HIT + 4.0;
 const MIXER_MUTED: f32 = 0.45;
@@ -235,7 +230,7 @@ impl Sheet for VolumeSheet {
         let mixer = if self.rows.is_empty() {
             0.0
         } else {
-            CARD_GAP + MIXER_ABOVE + self.list().min(MIXER_MOST) + MIXER_BELOW
+            RULE + self.list().min(MIXER_MOST)
         };
         let width = VOLUME_WIDTH + 2.0 * (INSET + PADDING);
         Ok((width, 2.0 * PADDING + OUTPUT + mixer))
@@ -244,8 +239,7 @@ impl Sheet for VolumeSheet {
     fn paint(&self, ui: &Ui) -> Result<()> {
         let x = PADDING + INSET;
         let output = Area::new(PADDING, PADDING, VOLUME_WIDTH + 2.0 * INSET, OUTPUT);
-        ui.card(output)?;
-        let head = Area::new(x, output.y + 12.0, VOLUME_WIDTH, VOLUME_BUTTON);
+        let head = Area::new(x, output.y + INSET, VOLUME_WIDTH, VOLUME_BUTTON);
         let button = Area {
             w: VOLUME_BUTTON,
             ..head
@@ -298,16 +292,10 @@ impl Sheet for VolumeSheet {
             return Ok(());
         }
         let shown = self.list().min(MIXER_MOST);
-        let mixer = Area {
-            y: output.bottom() + CARD_GAP,
-            h: MIXER_ABOVE + shown + MIXER_BELOW,
-            ..output
-        };
-        ui.card(mixer)?;
-        let title = Area::new(x, mixer.y + 12.0, VOLUME_WIDTH, APP_TEXT_HIGH);
-        ui.label("앱 볼륨", plain(APP_TEXT), title, ui.ink(MUTED))?;
+        let rule = Area::new(x, output.bottom(), VOLUME_WIDTH, RULE);
+        ui.rule(rule)?;
         let list = self.list();
-        let view = Area::new(x, title.bottom() + 4.0, VOLUME_WIDTH, shown);
+        let view = Area::new(x, rule.bottom(), VOLUME_WIDTH, shown);
         // The icons' plates reach a little over the text's edge.
         let view = Area::new(view.x - 4.0, view.y, view.w + 4.0, view.h);
         ui.scrolled(view, list, || {
@@ -324,10 +312,9 @@ impl Sheet for VolumeSheet {
 
 const MEDIA_MARGIN: (f32, f32, f32) = (16.0, 16.0, 14.0);
 pub const MEDIA_ART: f32 = 288.0;
-const MEDIA_CORNER: f32 = CARD_RADIUS;
-/// The card with the app's volume; its content is narrower than the picture.
-const MEDIA_CARD: f32 = 2.0 * 16.0 + MEDIA_ART - 2.0 * PADDING;
-const MEDIA_VOLUME: f32 = MEDIA_CARD - 2.0 * INSET;
+const MEDIA_CORNER: f32 = 8.0;
+/// The app's volume.
+const MEDIA_VOLUME: f32 = RULE + APP_TEXT_HIGH + 2.0 + APP_HIT;
 const MEDIA_NOTE: f32 = 72.0;
 const MEDIA_PLATE: u8 = 0x1F;
 const MEDIA_TITLE: (f32, f32) = (17.0, 23.0);
@@ -449,17 +436,6 @@ impl MediaSheet {
         (held == slider).then_some(*value)
     }
 
-    fn note(&self, painter: &Painter) -> Result<Option<crate::paint::Text>> {
-        let hosted = self.volume.as_ref().is_some_and(|v| v.program.hosted);
-        let text = || painter.text(HOSTED, plain(11.0), MEDIA_VOLUME, Wrap::Lines);
-        hosted.then(text).transpose()
-    }
-
-    fn volume_card(&self, painter: &Painter) -> Result<f32> {
-        let note = self.note(painter)?.map_or(0.0, |n| 2.0 + n.height);
-        Ok(10.0 + APP_TEXT_HIGH + 4.0 + APP_HIT + note + 10.0)
-    }
-
     fn paint_line(&self, ui: &Ui, line: &Line, x: f32, y: f32) -> Result<()> {
         let Some((at, length)) = line.now() else {
             return Ok(());
@@ -504,7 +480,7 @@ fn clock(seconds: f64) -> String {
 }
 
 impl Sheet for MediaSheet {
-    fn size(&self, painter: &Painter) -> Result<(f32, f32)> {
+    fn size(&self, _: &Painter) -> Result<(f32, f32)> {
         let (side, top, bottom) = MEDIA_MARGIN;
         let mut height = top + MEDIA_ART + 14.0 + MEDIA_TITLE.1 + 2.0 + MEDIA_ARTIST.1;
         if self.track.line.now().is_some() {
@@ -512,8 +488,7 @@ impl Sheet for MediaSheet {
         }
         height += 4.0 + MEDIA_PLAY.0;
         if self.volume.is_some() {
-            let card = self.volume_card(painter)?;
-            return Ok((MEDIA_ART + 2.0 * side, height + 12.0 + card + PADDING));
+            height += MEDIA_VOLUME;
         }
         Ok((MEDIA_ART + 2.0 * side, height + bottom))
     }
@@ -575,14 +550,15 @@ impl Sheet for MediaSheet {
         let Some(volume) = &self.volume else {
             return Ok(());
         };
-        let high = self.volume_card(ui.painter)?;
-        let card = Area::new(PADDING, row.bottom() + 12.0, MEDIA_CARD, high);
-        ui.card(card)?;
-        let x = card.x + INSET;
-        let name = Area::new(x, card.y + 10.0, MEDIA_VOLUME, APP_TEXT_HIGH);
+        let rule = Area::new(x, row.bottom(), MEDIA_ART, RULE);
+        ui.rule(rule)?;
+        let name = Area::new(x, rule.bottom(), MEDIA_ART, APP_TEXT_HIGH);
+        if volume.program.hosted {
+            ui.touch(name, Touch::default().tip(HOSTED));
+        }
         let text = format!("{} 볼륨", volume.name);
         ui.label(&text, plain(APP_TEXT), name, ui.ink(MUTED))?;
-        let line = Area::new(x, name.bottom() + 4.0, MEDIA_VOLUME, APP_HIT);
+        let line = Area::new(x, name.bottom() + 2.0, MEDIA_ART, APP_HIT);
         let picture = Picture::Single(vec![volume.icon.clone()]);
         if let Some(icon) = self.images.get(&picture, APP_ICON * self.scale) {
             let place = Area {
@@ -595,35 +571,30 @@ impl Sheet for MediaSheet {
         let from = APP_ICON + 10.0;
         let rest = Area::new(line.x + from, line.y, line.w - from, line.h);
         let shown = self.held(&Slider::Player).unwrap_or(volume.level.volume);
-        level_line(ui, rest, &volume.level, shown, Slider::Player)?;
-        if let Some(note) = self.note(ui.painter)? {
-            ui.page.text(&note, x, line.bottom() + 2.0, ui.ink(FAINT))?;
-        }
-        Ok(())
+        level_line(ui, rest, &volume.level, shown, Slider::Player)
     }
 }
 
 // ---- AI usage -------------------------------------------------------------------------------------------
 
 const AI_MARGIN: (f32, f32, f32) = (PADDING, PADDING, PADDING);
-const AI_WIDTH: f32 = 344.0;
+const AI_WIDTH: f32 = 312.0;
 const AI_TITLE: (f32, f32) = (17.0, 23.0);
 const AI_TIME: (f32, f32) = (11.0, 15.0);
 const AI_HEAD: f32 = 2.0 + AI_TITLE.1 + 1.0 + AI_TIME.1 + 12.0;
 const AI_TAB: (f32, f32) = (12.5, 5.0 + 17.0 + 6.0);
 const AI_TABS_PADDING: f32 = 3.0;
-const AI_TABS_BELOW: f32 = CARD_GAP;
-const AI_CARD_GAP: f32 = CARD_GAP;
-/// Around a card's content: left, top, right and bottom.
-const AI_CARD: (f32, f32, f32, f32) = (14.0, 12.0, 14.0, 14.0);
+const AI_TABS_BELOW: f32 = 12.0;
+/// Around one tool's content: left, top, right and bottom.
+const AI_CARD: (f32, f32, f32, f32) = (4.0, 0.0, 4.0, 2.0);
 const AI_CARD_HEAD: f32 = 30.0;
 const AI_CARD_ICON: f32 = 26.0;
-const RING: f32 = 96.0;
-const RING_STROKE: f32 = 9.0;
+const RING: f32 = 88.0;
+const RING_STROKE: f32 = 6.0;
 const RING_SWEEP: Duration = Duration::from_millis(700);
 const AI_LEFT: (f32, f32) = (12.5, 17.0);
 const AI_SIGN_IN: f32 = 6.0 + 17.0 + 7.0;
-const AI_CHIP: f32 = 6.0 + 15.0 + 6.0;
+const AI_CHIP: f32 = 15.0;
 const PANEL: u8 = 0x0E;
 const SIGN_IN: &str = "다시 로그인";
 
@@ -798,14 +769,14 @@ impl AiSheet {
     }
 
     fn paint_tabs(&self, ui: &Ui, area: Area) -> Result<()> {
-        ui.page.fill(area, 11.0, ui.ink(PANEL))?;
+        ui.page.fill(area, 8.0, ui.ink(PANEL))?;
         let row = area.inset(AI_TABS_PADDING);
         let wide = row.w / VIEWS.len() as f32;
         for (i, (view, text, tools)) in VIEWS.into_iter().enumerate() {
             let tab = Area::new(row.x + i as f32 * wide, row.y, wide, row.h);
             ui.touch(tab, Touch::click(Action::AiView(view)));
             if tools == self.tools() {
-                ui.page.fill(tab, 8.0, ui.chosen())?;
+                ui.page.fill(tab, 6.0, ui.chosen())?;
             }
             ui.page.centred(text, bold(AI_TAB.0), tab, ui.look.text)?;
         }
@@ -813,7 +784,6 @@ impl AiSheet {
     }
 
     fn paint_card(&self, ui: &Ui, area: Area, tool: Tool) -> Result<()> {
-        ui.card(area)?;
         let (left, top, right, _) = AI_CARD;
         let (x, width) = (area.x + left, area.w - left - right);
 
@@ -850,10 +820,8 @@ impl AiSheet {
             y = row.bottom();
         }
         let chip = Area::new(x, y + 12.0, width, AI_CHIP);
-        ui.page.fill(chip, 9.0, ui.ink(PANEL))?;
-        let text = chip.inset(10.0);
         let font = plain(11.0).digits();
-        let text = ui.painter.text(&self.chip(tool), font, text.w, Wrap::Cut)?;
+        let text = ui.painter.text(&self.chip(tool), font, chip.w, Wrap::Cut)?;
         let at = chip.middle(text.width, text.height);
         ui.page.text(&text, at.x, at.y, ui.ink(MUTED))
     }
@@ -868,12 +836,10 @@ impl AiSheet {
             let share = sweep.map_or(limit.percent(), Sweep::now) as f32 / 100.0;
             ui.page.arc(dial, RING_STROKE, 1.0, ui.ink(0x22))?;
             if share > 0.0 {
-                let ends = [(dial.x, dial.y), (dial.right(), dial.bottom())];
-                let colours = widgets::colours(ai::fullness(limit.percent()));
-                let fill = Fill::Blend(colours, ends);
-                ui.page.arc(dial, RING_STROKE, share, fill)?;
+                let colour = widgets::colour(ai::fullness(limit.percent()));
+                ui.page.arc(dial, RING_STROKE, share, colour)?;
             }
-            let number = ui.painter.line(&limit.text(), bold(24.0).digits())?;
+            let number = ui.painter.line(&limit.text(), bold(22.0).digits())?;
             let caption = ui.painter.line(name, plain(11.5))?;
             let text = dial.middle(number.width, number.height + caption.height - 3.0);
             ui.page.text(&number, text.x, text.y, ui.look.text)?;
@@ -906,7 +872,7 @@ impl Sheet for AiSheet {
         let (side, top, bottom) = AI_MARGIN;
         let mut height = top + AI_HEAD + AI_TAB.1 + 2.0 * AI_TABS_PADDING + AI_TABS_BELOW;
         for (i, &tool) in self.tools().iter().enumerate() {
-            let gap = if i > 0 { AI_CARD_GAP } else { 0.0 };
+            let gap = if i > 0 { RULE } else { 0.0 };
             height += gap + self.card(painter, tool)?;
         }
         Ok((AI_WIDTH + 2.0 * side, height + bottom))
@@ -935,10 +901,15 @@ impl Sheet for AiSheet {
         let tabs = Area::new(x, y + AI_HEAD, AI_WIDTH, high);
         self.paint_tabs(ui, tabs)?;
         let mut y = tabs.bottom() + AI_TABS_BELOW;
-        for &tool in self.tools() {
+        for (i, &tool) in self.tools().iter().enumerate() {
+            if i > 0 {
+                let rule = Area::new(x + 4.0, y, AI_WIDTH - 8.0, RULE);
+                ui.rule(rule)?;
+                y = rule.bottom();
+            }
             let card = Area::new(x, y, AI_WIDTH, self.card(ui.painter, tool)?);
             self.paint_card(ui, card, tool)?;
-            y = card.bottom() + AI_CARD_GAP;
+            y = card.bottom();
         }
         Ok(())
     }

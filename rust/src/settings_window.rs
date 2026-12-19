@@ -416,12 +416,18 @@ impl State {
             value: now,
             range,
             step,
+            ..
         }) = self.board.usable(place)
         else {
             return;
         };
-        let per = (1.0 / step).round();
-        let value = (value.clamp(range.0, range.1) * per).round() / per;
+        let steps = (value.clamp(range.0, range.1) / step).round();
+        // Tenths are divided: 14 * 0.1 is not quite 1.4.
+        let value = if step < 1.0 {
+            steps / (1.0 / step).round()
+        } else {
+            steps * step
+        };
         let held = self.board.press.as_mut().and_then(|p| p.value.as_mut());
         let before = match held {
             Some(held) => std::mem::replace(held, value),
@@ -429,8 +435,8 @@ impl State {
         };
         if before != value {
             self.set(path, value);
+            self.redraw();
         }
-        self.redraw();
     }
 
     fn scroll_to(&mut self, wanted: f32) {
@@ -954,6 +960,13 @@ mod tests {
         state.key(VK_LEFT);
         assert_eq!(asked(&asks), ["appearance.magnification.maxScale=1.4"]);
 
+        let slider = Part::Knob(place(&state, "도크 투명도", 0), 0);
+        let slider: Area = state.board.area_of(slider).unwrap();
+        click(&mut state, (slider.right() - 1.0, slider.y + 5.0));
+        assert_eq!(asked(&asks), ["appearance.glass.transparency=100"]);
+        state.key(VK_LEFT);
+        assert_eq!(asked(&asks), ["appearance.glass.transparency=49"]);
+
         let styles = place(&state, "유리 스타일", 0);
         let midnight = middle(&state, Part::Knob(styles, 3));
         click(&mut state, midnight);
@@ -967,7 +980,7 @@ mod tests {
 
         // Round and round, through both controls of a row.
         state.turn_to(0);
-        for _ in 0..7 {
+        for _ in 0..9 {
             state.key(VK_TAB);
         }
         assert_eq!(state.board.focus, Focus::Nav);
