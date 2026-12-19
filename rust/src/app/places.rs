@@ -6,6 +6,7 @@ use crate::appbar::AppBar;
 use crate::behind::{self, Behind};
 use crate::dock::Presence;
 use crate::fullscreen::{Fullscreen, HSHELL_ENTERS, HSHELL_LEAVES};
+use crate::tasks::class;
 use crate::window::{PICTURE, unwatch, watch_events};
 use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
 
@@ -24,6 +25,8 @@ const NEAR_DIP: f32 = 12.0;
 /// Room for a label over the pill, which belongs to the dock too.
 const LABEL_DIP: f32 = 34.0;
 const SENSOR_PX: i32 = 2;
+/// Explorer's window behind Alt+Tab and Win+Tab.
+const SWITCHER: &str = "XamlExplorerHostIslandWindow";
 /// Several messages come with one change of the screen or the colours.
 const RENEW_MS: u32 = 200;
 
@@ -34,6 +37,8 @@ pub(super) struct Places {
     hooks: Vec<HWINEVENTHOOK>,
     look_due: bool,
     behind: Behind,
+    /// A window lies where the dock belongs, so a dock that hides only then may go.
+    in_the_way: bool,
     /// Since when no window covers the glass any more.
     free_since: Option<Instant>,
     fullscreen: Fullscreen,
@@ -166,7 +171,9 @@ impl App {
         let shown = to == Presence::Shown;
         timer(self.host, NEAR, hides.enabled && shown, NEAR_MS);
         let slid = to == Presence::Slid;
-        timer(self.host, SPOT, slid && hides.on_dock_area, SPOT_MS);
+        // Where a window lies, the pointer is there for the window.
+        let waits = slid && hides.on_dock_area && !hides.only_covered;
+        timer(self.host, SPOT, waits, SPOT_MS);
         if !slid {
             stop_timer(self.host, REVEAL);
             self.places.in_spot = None;
@@ -217,10 +224,18 @@ impl App {
         s.fill_band && s.reserve_space && !s.auto_hide.enabled
     }
 
+    /// The dock stays until a window needs its place.
+    fn dodges(&self) -> bool {
+        let hides = self.store.now.auto_hide;
+        hides.enabled && hides.only_covered
+    }
+
     /// Every window on the desktop tells when it moves, so nobody listens while it does not matter.
     fn watch_behind(&mut self) {
         let shown = self.dock.presence == Presence::Shown;
-        let wanted = self.running && shown && (self.dock.look.lens || self.wants_band());
+        let dodges = self.dodges() && self.dock.presence != Presence::Gone;
+        let glass = shown && (self.dock.look.lens || self.wants_band());
+        let wanted = self.running && (glass || dodges);
         let hooks = &mut self.places.hooks;
         if wanted && hooks.is_empty() {
             let events = [
@@ -244,10 +259,31 @@ impl App {
     pub(super) fn look(&mut self, at_once: bool) -> Result<()> {
         self.places.look_due = false;
         stop_timer(self.host, LOOK);
-        if !self.running || self.dock.presence != Presence::Shown {
+        let dodges = self.dodges();
+        let seen = match self.dock.presence {
+            Presence::Shown => true,
+            Presence::Slid => dodges,
+            Presence::Gone => false,
+        };
+        if !self.running || !seen {
             return self.dock.set_band(false);
         }
         let now = behind::look(self.dock.pill(), self.dock.screen.monitor);
+        // Start, the search and Alt+Tab lie over the dock's place too, but nobody needs it for them.
+        let passing = || {
+            let front = front();
+            crate::activate::is_launcher(front) || class(front) == SWITCHER
+        };
+        self.places.in_the_way = dodges && now.covered && !passing();
+        if self.dock.presence == Presence::Slid {
+            if self.places.in_the_way {
+                self.places.free_since = None;
+            } else if !self.waits_until_free() {
+                self.places.slid = false;
+                return self.settle_presence();
+            }
+            return Ok(());
+        }
         let band = now.maximized && self.wants_band();
         if band != self.places.behind.maximized || band {
             self.dock.set_band(band)?;
@@ -256,15 +292,9 @@ impl App {
         let covered = now.covered || band;
         if now.covered {
             self.places.free_since = None;
-        } else if self.places.behind.covered && !at_once {
-            let since = *self.places.free_since.get_or_insert_with(Instant::now);
-            if let Some(rest) = RELEASE.checked_sub(since.elapsed()) {
-                self.places.look_due = true;
-                set_timer(self.host, LOOK, rest.as_millis() as u32 + 1);
-                self.places.behind.maximized = band;
-                return Ok(());
-            }
-            self.places.free_since = None;
+        } else if self.places.behind.covered && !at_once && self.waits_until_free() {
+            self.places.behind.maximized = band;
+            return Ok(());
         }
         self.places.behind = Behind {
             covered: now.covered,
@@ -276,6 +306,18 @@ impl App {
             set_timer(self.host, GLASS, wait);
         }
         Ok(())
+    }
+
+    /// Nothing lies behind the dock, but not for long enough yet; it is looked at again in time.
+    fn waits_until_free(&mut self) -> bool {
+        let since = *self.places.free_since.get_or_insert_with(Instant::now);
+        let Some(rest) = RELEASE.checked_sub(since.elapsed()) else {
+            self.places.free_since = None;
+            return false;
+        };
+        self.places.look_due = true;
+        set_timer(self.host, LOOK, rest.as_millis() as u32 + 1);
+        true
     }
 
     // ---- full-screen programs -----------------------------------------------------------------------
@@ -377,7 +419,8 @@ impl App {
         let margin = (NEAR_DIP * scale) as i32;
         let far = (m.headroom().max(LABEL_DIP) * scale) as i32;
         let near = around(m.edge, self.dock.pill(), margin, far);
-        let busy = self.places.win_held
+        let busy = (self.dodges() && !self.places.in_the_way)
+            || self.places.win_held
             || self.places.files
             || self.shown.is_some()
             || self.focused()

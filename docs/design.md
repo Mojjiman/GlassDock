@@ -718,8 +718,9 @@ Scale for an app icon whose unmagnified centre is `x` with the pointer at `px` (
 
 ### 9.5 Auto-hide
 
+- `autoHide.when` says when an enabled auto-hide hides. `covered` (default since schema 4): only while a window lies where the pill belongs (`behind::look`, asked at most every 100 ms when windows change); the dock returns once the place has been free for 500 ms, and Start or the search do not count as a window. `always`: whenever nothing keeps the dock up. A file of an older schema with auto-hide on gets `always`, as that is what it did.
 - Hidden state: the dock content slides off the edge (`AutoHide.SlideMs`) and the window is `SW_HIDE`; the frosted backdrop hides at once, the lens (drawn in the dock window) slides with the content. `EdgeSensorWindow` (`AutoHide.SensorThicknessPx`, alpha 1, never activates) stays along the whole edge, hidden while a fullscreen app is up.
-- Reveal on: the pointer resting on the sensor for `autoHide.revealDelayMs`; with `autoHide.revealOnDockArea`, the pointer resting `autoHide.dockAreaRevealDelayMs` anywhere over the shown pill's spot or between it and the edge (polled every `AutoHide.AreaCheckMs` while hidden, not a sensor window, so clicks there still reach the app below); a file drag arriving on it, the Win key (the keyboard hook posts Win down/up as direct index `KeyboardHook.WinKeyIndex`; the dock stays while Win is held and `autoHide.winKeyLingerMs` after release; needs at least one translated shortcut, since otherwise there is no hook), Win+T/Win+B. Revealing for an app that needs attention is not done yet.
+- Reveal on: the pointer resting on the sensor for `autoHide.revealDelayMs`; with `autoHide.revealOnDockArea` (only with `always`: where a window lies, the pointer is there for the window), the pointer resting `autoHide.dockAreaRevealDelayMs` anywhere over the shown pill's spot or between it and the edge (polled every `AutoHide.AreaCheckMs` while hidden, not a sensor window, so clicks there still reach the app below); a file drag arriving on it, the Win key (the keyboard hook posts Win down/up as direct index `KeyboardHook.WinKeyIndex`; the dock stays while Win is held and `autoHide.winKeyLingerMs` after release; needs at least one translated shortcut, since otherwise there is no hook), Win+T/Win+B. Revealing for an app that needs attention is not done yet.
 - A shown dock checks every `AutoHide.CheckMs` whether anything keeps it up: the pointer within the pill (plus `AutoHide.HoverMarginDip`, plus the headroom on the away side), a flyout or dock menu open, a drag or dock move, keyboard mode, an external drag over it. `autoHide.hideDelayMs` after the last of these it hides.
 - No appbar reservation in this mode (2.6).
 
@@ -758,7 +759,7 @@ Pressing empty glass (no tile under the pointer, dock not locked) captures the p
     "maxWidthPercent": 92, "cornerRadiusDip": null,
     "reserveSpace": true, "reserveGapDip": 6, "locked": false, "showLabelsOnHover": true
   },
-  "autoHide":   { "enabled": false, "revealDelayMs": 80, "hideDelayMs": 600, "showOnWinKey": true, "winKeyLingerMs": 1200 },
+  "autoHide":   { "enabled": false, "when": "covered", "revealDelayMs": 80, "hideDelayMs": 600, "showOnWinKey": true, "winKeyLingerMs": 1200 },
   "fullscreen": { "hideDock": true, "revealOnEdge": false },
   "appearance": {
     "style": "liquidGlass", "accentColor": null, "theme": "system",

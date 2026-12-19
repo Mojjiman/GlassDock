@@ -316,6 +316,8 @@ fn dock(s: &Settings) -> Vec<Block> {
     let edge: Edge = s.metrics.edge;
     let bar = s.metrics.bar;
     let hides = s.auto_hide.enabled;
+    let whens = &[("covered", "창이 덮을 때"), ("always", "항상")];
+    let when = whens[usize::from(!s.auto_hide.only_covered)].0;
     vec![
         card(
             "도크 위치",
@@ -376,13 +378,19 @@ fn dock(s: &Settings) -> Vec<Block> {
         Block::Section("숨기기"),
         card(
             "도크 자동으로 숨기기",
-            "마우스를 화면 끝에 대거나 Win 키를 누르면 나와요.",
+            "창이 화면 끝까지 꽉 차요. 마우스를 화면 끝에 대거나 Win 키를 누르면 도크가 나와요.",
             Switch("autoHide.enabled", hides),
         ),
         card_if(
             hides,
+            "숨는 때",
+            "'창이 덮을 때'를 고르면 바탕화면에서는 계속 보여요.",
+            Choice("autoHide.when", when.into(), whens),
+        ),
+        card_if(
+            hides && !s.auto_hide.only_covered,
             "도크 자리에 마우스만 가져가도 나오기",
-            "화면 끝까지 안 내려도 돼요. 자동으로 숨기기를 켜야 쓸 수 있어요.",
+            "화면 끝까지 안 내려도 돼요. 항상 숨길 때만 쓸 수 있어요.",
             Switch("autoHide.revealOnDockArea", s.auto_hide.on_dock_area),
         ),
         card(
@@ -667,6 +675,10 @@ mod tests {
         assert!(on("{}", "창이 도크를 가리지 않게 하기"));
         let hides = r#"{ "autoHide": { "enabled": true } }"#;
         assert!(!on(hides, "창이 도크를 가리지 않게 하기"));
+        let area = "도크 자리에 마우스만 가져가도 나오기";
+        assert!(!on(hides, area));
+        let always = r#"{ "autoHide": { "enabled": true, "when": "always" } }"#;
+        assert!(on(always, area) && on(always, "숨는 때") && !on("{}", "숨는 때"));
         assert!(!on(r#"{ "dock": { "shape": "bar" } }"#, "화면 끝과의 간격"));
         let black = r#"{ "appearance": { "style": "black" } }"#;
         assert!(!on(black, "도크 투명도"));

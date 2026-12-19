@@ -10,7 +10,7 @@ use windows::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_MERGE_ERRORS, Repla
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::core::{HSTRING, PCWSTR};
 
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 const SHOW_DESKTOP_ID: &str = "t-desk";
 /// Room for the hover plate and the running indicator around an icon.
 const TILE_ROOM_DIP: f32 = 12.0;
@@ -36,6 +36,8 @@ pub struct TileSpec {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AutoHide {
     pub enabled: bool,
+    /// Only while a window lies where the dock belongs.
+    pub only_covered: bool,
     pub reveal_ms: u32,
     pub on_dock_area: bool,
     pub dock_area_ms: u32,
@@ -192,6 +194,7 @@ impl Settings {
             hide_in_fullscreen: flag("fullscreen.hideDock", true),
             auto_hide: AutoHide {
                 enabled: flag("autoHide.enabled", false),
+                only_covered: text("autoHide.when", "covered") != "always",
                 reveal_ms: ms("autoHide.revealDelayMs", 80.0),
                 on_dock_area: flag("autoHide.revealOnDockArea", true),
                 dock_area_ms: ms("autoHide.dockAreaRevealDelayMs", 120.0),
@@ -261,6 +264,10 @@ fn migrate(all: &mut Value) {
     if version < 2 {
         // Version 1 paused the hook in full screen by default, which broke Win+1..0 in games; nobody chose that.
         all.set("shortcuts.suspendHookInFullscreen", false);
+    }
+    if version < 4 && all.get("autoHide.enabled").bool() == Some(true) {
+        // Until then a dock that hides was always hidden, and it stays so for those who chose that.
+        all.set("autoHide.when", "always");
     }
     if !matches!(all.get("tiles"), Value::List(_)) {
         let tiles = DEFAULT_TILES.map(|(id, kind)| tile(id, kind));
@@ -408,6 +415,16 @@ pub fn parse(text: &str) -> Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dock_that_always_hid_still_does() {
+        let only_covered = |json| parse(json).auto_hide.only_covered;
+        assert!(only_covered(r#"{ "schemaVersion": 3 }"#));
+        let hid = r#"{ "schemaVersion": 3, "autoHide": { "enabled": true } }"#;
+        assert!(!only_covered(hid));
+        let new = r#"{ "schemaVersion": 4, "autoHide": { "enabled": true } }"#;
+        assert!(only_covered(new));
+    }
 
     #[test]
     fn missing_values_take_the_defaults() {
