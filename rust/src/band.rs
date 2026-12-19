@@ -7,6 +7,7 @@ use crate::look::{Look, fade};
 use crate::popup::attach;
 use crate::scene::{frosted, size};
 use crate::window::{self, PICTURE, Role};
+use windows::UI::Color;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::*;
 use windows::Win32::Foundation::HWND;
@@ -20,6 +21,11 @@ pub struct Band {
     hwnd: HWND,
     _target: DesktopWindowTarget,
     frost: Option<(SpriteVisual, CompositionRoundedRectangleGeometry)>,
+    tint: CompositionColorBrush,
+}
+
+fn colour(look: &Look) -> Color {
+    fade(look.tint, look.tint.A.max(LEAST_ALPHA))
 }
 
 impl Band {
@@ -38,15 +44,20 @@ impl Band {
         }
         let tint = compositor.CreateSpriteVisual()?;
         tint.SetRelativeSizeAdjustment(size(1.0, 1.0))?;
-        let colour = fade(look.tint, look.tint.A.max(LEAST_ALPHA));
-        tint.SetBrush(&compositor.CreateColorBrushWithColor(colour)?)?;
+        let brush = compositor.CreateColorBrushWithColor(colour(look))?;
+        tint.SetBrush(&brush)?;
         root.SetRelativeSizeAdjustment(size(1.0, 1.0))?;
         layers.InsertAtTop(&tint)?;
         Ok(Self {
             hwnd,
             _target: target,
             frost,
+            tint: brush,
         })
+    }
+
+    pub fn thin(&self, look: &Look) -> Result<()> {
+        self.tint.SetColor(colour(look))
     }
 
     /// Shows it right below the dock's own window.

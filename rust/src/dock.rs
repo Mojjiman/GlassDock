@@ -7,7 +7,7 @@ use crate::canvas::{self, Canvas};
 use crate::flyout::{Flyout, Place};
 use crate::images::Images;
 use crate::label::Label;
-use crate::lens::Rect;
+use crate::lens::{Lens, Rect};
 use crate::log;
 use crate::look::Look;
 use crate::media::Command;
@@ -23,6 +23,7 @@ use crate::wallpaper;
 use crate::widgets::{self, Readings, Widget};
 use crate::window::{self, CLICK_THROUGH, ICONS_READY, PICTURE, Role, WIDGET_IMAGES};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 use windows::UI::Composition::Compositor;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
@@ -128,6 +129,9 @@ impl Screen {
     }
 }
 
+/// The screen, the strip on it, the corners' radius and the screen's scale.
+type LensPlace = (Rect, Rect, f32, f32);
+
 pub struct Dock {
     compositor: Compositor,
     painter: Painter,
@@ -157,6 +161,8 @@ pub struct Dock {
     pub row: Row,
     /// The strip of screen the pill can ever cover; the scene's coordinates start at its corner.
     strip: Rect,
+    /// What the lens was made for and the lens, as reading the wallpaper takes longer than all the rest.
+    lens: Option<(LensPlace, Rc<Lens>)>,
     /// The resting pill, in the band.
     rest: Rect,
     /// Added to every window's place: measuring happens where nobody sees it.
@@ -226,6 +232,7 @@ impl Dock {
             update: None,
             row: Row::default(),
             strip: Rect::default(),
+            lens: None,
             rest: Rect::default(),
             aside: 0,
             hover: None,
@@ -365,6 +372,15 @@ impl Dock {
         self.screen = Screen::primary(self.ground)?;
         self.remake(self.screen.scale)?;
         self.sync(settings, items, false)
+    }
+
+    /// Only the glass' transparency is another one. Quick enough to follow a slider.
+    pub fn thin(&mut self, settings: &Settings) -> Result<()> {
+        self.look = Look::new(settings);
+        if let Some(band) = &self.band {
+            band.thin(&self.look)?;
+        }
+        self.scene.thin(self.look)
     }
 
     fn remake(&mut self, scale: f32) -> Result<()> {
@@ -603,18 +619,30 @@ impl Dock {
         Label::new(&self.compositor, &self.canvas, owner)
     }
 
+    /// The wallpaper may be another one, which the next lens is to show.
+    pub fn forget_wallpaper(&mut self) {
+        self.lens = None;
+    }
+
     /// The wallpaper changed.
     pub fn load_wallpaper(&mut self) -> Result<()> {
+        self.lens = None;
         self.make_lens()?;
         self.scene.apply(&self.magnifier)
     }
 
     fn make_lens(&mut self) -> Result<()> {
         if !self.look.lens {
+            self.lens = None;
             return Ok(());
         }
         let (radius, screen) = (self.metrics.radius * self.scale, &self.screen);
-        let lens = wallpaper::lens(screen.whole, self.strip, radius, screen.scale);
+        let place = (screen.whole, self.strip, radius, screen.scale);
+        let lens = match &self.lens {
+            Some((known, lens)) if *known == place => lens.clone(),
+            _ => Rc::new(wallpaper::lens(place.0, place.1, place.2, place.3)),
+        };
+        self.lens = Some((place, lens.clone()));
         self.scene.set_lens(Some(lens))?;
         self.show_glass()
     }

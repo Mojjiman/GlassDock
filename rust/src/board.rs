@@ -3,7 +3,7 @@
 
 use crate::images::Images;
 use crate::lens::Rect;
-use crate::look::{self, INK, Look, WHITE, argb, fade, from_hsl, hex, lit, rgb};
+use crate::look::{self, INK, Look, WHITE, argb, fade, from_hsl, hex, rgb};
 use crate::pages::{
     self, ACCENTS, Block, Card, Control, Does, Facts, Knob, PAGES, STYLES, Strip, UpdateCard,
 };
@@ -30,27 +30,16 @@ const NAV_PADDING: f32 = 12.0;
 const LOGO: Area = Area::new(20.0, 22.0, 33.0, 33.0);
 const LOGO_GAP: f32 = 12.0;
 const NAV_TOP: f32 = 76.0;
-const NAV_ITEM: f32 = 42.0;
+const NAV_ITEM: f32 = 36.0;
 const NAV_GAP: f32 = 2.0;
-const NAV_RADIUS: f32 = 11.0;
-const NAV_BADGE: f32 = 26.0;
-const NAV_BADGE_RADIUS: f32 = 8.0;
-const NAV_BADGE_INDENT: f32 = 9.0;
-const NAV_TEXT_GAP: f32 = 11.0;
-/// Each page's badge, from top to bottom.
-const NAV_COLOURS: [(Color, Color); PAGES.len()] = [
-    (rgb(0xFF, 0x8A, 0xC2), rgb(0xE0, 0x48, 0x9A)),
-    (rgb(0x63, 0xB3, 0xFF), rgb(0x2F, 0x80, 0xF0)),
-    (rgb(0xAE, 0x8D, 0xFF), rgb(0x7A, 0x55, 0xEE)),
-    (rgb(0x5F, 0xE0, 0xA5), rgb(0x24, 0xAD, 0x72)),
-    (rgb(0xFF, 0xC3, 0x5C), rgb(0xF2, 0x93, 0x2A)),
-    (rgb(0xA9, 0xB1, 0xC4), rgb(0x73, 0x7C, 0x92)),
-    (rgb(0x7D, 0x86, 0x9C), rgb(0x4D, 0x56, 0x6D)),
-];
-
+const NAV_RADIUS: f32 = 7.0;
+const NAV_GLYPH: (f32, f32) = (13.0, 16.0);
+const NAV_TEXT: f32 = 41.0;
+/// Beside the chosen page.
+const NAV_MARK: (f32, f32) = (3.0, 16.0);
 const PAGE_PADDING: f32 = 26.0;
 const TITLE_TOP: f32 = 20.0;
-const TITLE_SIZE: f32 = 24.0;
+const TITLE_SIZE: f32 = 22.0;
 /// Pages scroll below this.
 const PAGE_TOP: f32 = 66.0;
 const PAGE_END: f32 = 26.0;
@@ -59,10 +48,10 @@ const SECTION_TEXT: f32 = 13.0;
 const SECTION_ALPHA: u8 = 0xB8;
 const NOTE: (f32, f32) = (4.0, 12.0);
 /// Between two cards without a section between them.
-const CARD_GAP: f32 = 10.0;
-const CARD_RADIUS: f32 = 14.0;
+const CARD_GAP: f32 = 14.0;
+const CARD_RADIUS: f32 = 10.0;
 const ROW_PADDING: (f32, f32) = (16.0, 12.0);
-const ROW_LEAST: f32 = 58.0;
+const ROW_LEAST: f32 = 50.0;
 const TEXT: f32 = 14.0;
 const SMALL: f32 = 12.0;
 const TEXT_GAP: f32 = 1.0;
@@ -72,13 +61,13 @@ const CONTROL_GAP: f32 = 16.0;
 const KNOB_GAP: f32 = 16.0;
 /// With less room than this beside the controls, the text gets the whole width.
 const WORDS_LEAST: f32 = 190.0;
-const BADGE: f32 = 30.0;
-const BADGE_GAP: f32 = 12.0;
+const BADGE: f32 = 18.0;
+const BADGE_GAP: f32 = 14.0;
 /// What has no effect right now.
 const OFF_OPACITY: f32 = 0.42;
 
 const HERO: f32 = 136.0;
-const HERO_RADIUS: f32 = 16.0;
+const HERO_RADIUS: f32 = 10.0;
 const HERO_DOCK: f32 = 47.0;
 const HERO_ICON: f32 = 30.0;
 const HERO_GAP: f32 = 13.0;
@@ -91,28 +80,29 @@ const HERO_MARK: (f32, f32, f32) = (14.0, 3.0, 3.5);
 
 const STYLE_GAP: f32 = 12.0;
 const STYLE_HIGH: f32 = 60.0;
-const STYLE_RADIUS: f32 = 12.0;
+const STYLE_RADIUS: f32 = 8.0;
 const STYLE_GLASS: (f32, f32, f32) = (10.0, 22.0, 11.0);
 const STYLE_TEXT: f32 = 12.5;
 const STYLE_NAME: (f32, f32) = (7.0, 18.0);
 
-const SEGMENT: (f32, f32) = (34.0, 3.0);
+const SEGMENT: (f32, f32) = (32.0, 3.0);
 const SEGMENT_PADDING: f32 = 14.0;
-const SEGMENT_RADIUS: f32 = 10.0;
+const SEGMENT_RADIUS: f32 = 8.0;
 const SEGMENT_TEXT: f32 = 13.0;
-const SWITCH: (f32, f32) = (44.0, 25.0);
+const SWITCH: (f32, f32) = (40.0, 22.0);
 const SWITCH_GAP: f32 = 3.0;
-const TRACK: (f32, f32) = (190.0, 5.0);
-pub const THUMB: f32 = 20.0;
+const TRACK: (f32, f32) = (190.0, 4.0);
+pub const THUMB: f32 = 18.0;
 const VALUE: f32 = 42.0;
-const DOT: f32 = 23.0;
-const DOT_GAP: f32 = 9.0;
+const DOT: f32 = 20.0;
+const DOT_GAP: f32 = 11.0;
 const RING: (f32, f32) = (2.0, 2.0);
 const RAINBOW: usize = 48;
 const STRIP: (f32, f32) = (130.0, 14.0);
 const FIELD: (f32, f32) = (92.0, 32.0);
-const FIELD_RADIUS: f32 = 9.0;
-const BUTTON: (f32, f32) = (32.0, 16.0);
+const FIELD_RADIUS: f32 = 7.0;
+const BUTTON: (f32, f32) = (30.0, 14.0);
+const BUTTON_RADIUS: f32 = 7.0;
 const FOCUS_GAP: f32 = 3.0;
 
 const SCROLL_LANE: f32 = 14.0;
@@ -129,7 +119,6 @@ pub struct Colours {
     nav: Color,
     nav_line: Color,
     card: Color,
-    card_line: Color,
     line: Color,
     /// Below what is chosen from.
     track: Color,
@@ -141,21 +130,21 @@ pub struct Colours {
 impl Colours {
     pub fn new(settings: &Settings, glass: bool) -> Self {
         let dark = look::is_dark(settings, "AppsUseLightTheme");
-        Self::of(dark, glass, Look::new(settings).accent)
+        Self::of(dark, glass, settings)
     }
 
-    fn of(dark: bool, glass: bool, accent: Color) -> Self {
+    fn of(dark: bool, glass: bool, settings: &Settings) -> Self {
+        let accent = Look::new(settings).accent;
         let black = |alpha| argb(alpha, 0, 0, 0);
         let white = |alpha| fade(WHITE, alpha);
         let mut colours = if dark {
             Self {
                 dark,
-                back: [argb(0x78, 0x2C, 0x36, 0x58), argb(0x88, 0x14, 0x18, 0x28)],
+                back: [argb(0x70, 0x2A, 0x2B, 0x2F), argb(0x88, 0x1C, 0x1D, 0x20)],
                 nav: black(0x2C),
                 nav_line: white(0x0D),
-                card: white(0x12),
-                card_line: white(0x0C),
-                line: white(0x12),
+                card: white(0x0E),
+                line: white(0x10),
                 track: black(0x40),
                 chosen: white(0x33),
                 ink: WHITE,
@@ -164,11 +153,10 @@ impl Colours {
         } else {
             Self {
                 dark,
-                back: [argb(0x90, 0xFF, 0xFF, 0xFF), argb(0x90, 0xE9, 0xED, 0xF8)],
+                back: [argb(0x90, 0xFA, 0xFA, 0xFA), argb(0x90, 0xF0, 0xF0, 0xF1)],
                 nav: white(0x4C),
                 nav_line: black(0x0C),
                 card: white(0xB4),
-                card_line: black(0x0A),
                 line: black(0x10),
                 track: black(0x10),
                 chosen: WHITE,
@@ -176,19 +164,17 @@ impl Colours {
                 accent,
             }
         };
-        if !glass {
+        if glass {
+            let percent = settings.window_transparency;
+            colours.back = colours.back.map(|tint| look::window_tint(tint, percent));
+        } else {
             colours.back = if dark {
-                [rgb(0x29, 0x2F, 0x44), rgb(0x1B, 0x1E, 0x2B)]
+                [rgb(0x26, 0x27, 0x2A), rgb(0x20, 0x21, 0x23)]
             } else {
-                [rgb(0xF6, 0xF7, 0xFC), rgb(0xE9, 0xEC, 0xF5)]
+                [rgb(0xF6, 0xF6, 0xF7), rgb(0xF0, 0xF0, 0xF1)]
             };
         }
         colours
-    }
-
-    /// What the accent colour fills.
-    fn fill(&self, area: Area) -> Fill {
-        Fill::down(area, lit(self.accent), self.accent)
     }
 }
 
@@ -329,7 +315,7 @@ impl Board {
     /// After the settings or Windows' colours changed.
     pub fn recolour(&mut self) {
         self.colours = match self.theme {
-            Some(dark) => Colours::of(dark, self.glass, Look::new(&self.settings).accent),
+            Some(dark) => Colours::of(dark, self.glass, &self.settings),
             None => Colours::new(&self.settings, self.glass),
         };
     }
@@ -472,15 +458,18 @@ impl Board {
                 let plate = if chosen { 0x24 } else { 0x10 };
                 page.fill(area, NAV_RADIUS, self.ink(plate))?;
             }
-            let x = area.x + NAV_BADGE_INDENT;
-            let badge = Area::new(x, area.y, NAV_BADGE, area.h).middle(NAV_BADGE, NAV_BADGE);
-            let (top, bottom) = NAV_COLOURS[i];
-            page.fill(badge, NAV_BADGE_RADIUS, Fill::down(badge, top, bottom))?;
-            page.centred(glyph, icons(14.0), badge, WHITE)?;
+            if chosen {
+                let (wide, high) = NAV_MARK;
+                let mark = Area { w: wide, ..area }.middle(wide, high);
+                page.fill(mark, wide / 2.0, c.accent)?;
+            }
+            let (x, side) = NAV_GLYPH;
+            let place = Area::new(area.x + x, area.y, side, area.h);
+            page.centred(glyph, icons(side), place, c.ink)?;
             let font = if chosen { bold(TEXT) } else { plain(TEXT) };
             let name = page.painter.line(name, font)?;
             let y = area.y + (area.h - name.height) / 2.0;
-            page.text(&name, badge.right() + NAV_TEXT_GAP, y, c.ink)?;
+            page.text(&name, area.x + NAV_TEXT, y, c.ink)?;
             if chosen && self.focus == Focus::Nav {
                 self.paint_focus(page, area.inset(FOCUS_GAP), NAV_RADIUS - FOCUS_GAP)?;
             }
@@ -657,7 +646,6 @@ impl Board {
             ..first.area
         };
         page.fill(plate, CARD_RADIUS, c.card)?;
-        page.outline(plate, CARD_RADIUS, 1.0, c.card_line)?;
         for (i, row) in rows.iter().enumerate() {
             if i > 0 {
                 let x = row.words.0;
@@ -690,8 +678,7 @@ impl Board {
             if let Some(glyph) = card.glyph {
                 let side = row.area.x + ROW_PADDING.0;
                 let badge = Area::new(side, row.area.y, BADGE, row.area.h).middle(BADGE, BADGE);
-                page.fill(badge, NAV_BADGE_RADIUS, self.ink(0x1A))?;
-                page.centred(glyph, icons(15.0), badge, self.colours.ink)?;
+                page.centred(glyph, icons(BADGE), badge, self.colours.ink)?;
             }
             page.text(&row.title, x, y, self.colours.ink)?;
             y += row.title.height + TEXT_GAP;
@@ -892,7 +879,7 @@ impl Board {
             Control::Switch(_, on) | Control::Widget(_, on) => {
                 let hot = piece(0, area);
                 if *on {
-                    page.fill(area, round, c.fill(area))?;
+                    page.fill(area, round, c.accent)?;
                 } else {
                     page.fill(area, round, self.ink(if hot { 0x40 } else { 0x2E }))?;
                 }
@@ -906,10 +893,14 @@ impl Board {
                 page.fill(thumb, side / 2.0, WHITE)?;
             }
             Control::Number {
-                value, range, step, ..
+                value,
+                range,
+                step,
+                unit,
+                ..
             } => {
                 let value = held.and_then(|p| p.value).unwrap_or(*value);
-                let text = Control::written(value, *step);
+                let text = Control::written(value, *step, unit);
                 let text = page.painter.line(&text, plain(SMALL).digits())?;
                 let track = Area {
                     x: area.right() - TRACK.0,
@@ -990,6 +981,7 @@ impl Board {
             }
             Control::Button(name, _) => {
                 let hot = piece(0, area);
+                round = BUTTON_RADIUS;
                 page.fill(area, round, self.ink(if hot { 0x34 } else { 0x20 }))?;
                 let ink = self.ink(if waits { 0x5C } else { 0xFF });
                 page.centred(name, bold(SEGMENT_TEXT), area, ink)?;

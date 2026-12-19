@@ -8,7 +8,7 @@ use crate::dock::UPDATE_KEY;
 use crate::flyout::{LINK_GAP, SCROLL_GUTTER, Sheet, Thumb, Touch, Ui, icon_button_area};
 use crate::folder::{Entry, written};
 use crate::images::Images;
-use crate::paint::{Area, Painter, Text, Wrap, bold, plain};
+use crate::paint::{Area, Painter, Wrap, bold, plain};
 use crate::scene::{
     INDICATOR_ACTIVE_DIP, INDICATOR_HEIGHT_DIP, INDICATOR_RUNNING_DIP, RUNNING_ALPHA,
 };
@@ -156,9 +156,7 @@ impl Sheet for Preview {
     }
 }
 
-/// A card shows so much around the cells on it.
-const CARD_RIM: f32 = 4.0;
-const CELL_RADIUS: f32 = 11.0;
+const CELL_RADIUS: f32 = 8.0;
 
 // ---- an icon over its name ------------------------------------------------------------------------------
 
@@ -479,7 +477,6 @@ impl Sheet for Group {
         let touch = Touch::click(Action::GroupMenu(self.key.clone())).tip("묶음 메뉴");
         ui.icon_button(more, MORE, touch)?;
 
-        ui.card(grid.inset(-CARD_RIM))?;
         ui.scrolled(grid, self.rows() as f32 * GROUP_CELL.h, || {
             let held = |i: &usize| {
                 let lifted = self.lifted.as_ref();
@@ -618,9 +615,6 @@ impl Sheet for Stack {
             STACK_COLUMNS as f32 * STACK_CELL.w,
             self.rows().min(VISIBLE_ROWS) as f32 * STACK_CELL.h,
         );
-        if !self.entries.is_empty() {
-            ui.card(grid.inset(-CARD_RIM))?;
-        }
         ui.scrolled(grid, self.rows() as f32 * STACK_CELL.h, || {
             for (i, entry) in self.entries.iter().enumerate() {
                 let (column, row) = (i % STACK_COLUMNS, i / STACK_COLUMNS);
@@ -661,11 +655,9 @@ impl Sheet for Stack {
 const TRAY_COLUMNS: usize = 6;
 const TRAY_CELL: f32 = 40.0;
 pub const TRAY_ICON: f32 = 20.0;
-const TRAY_MARGIN: f32 = 16.0;
+const TRAY_MARGIN: f32 = 10.0;
 /// Around the texts.
 const TRAY_INDENT: f32 = 4.0;
-const TRAY_GAP: f32 = 12.0;
-const TRAY_FOOTER: &str = "시스템 아이콘(네트워크·소리·배터리)은 빠른 설정 타일에 있습니다.";
 const TRAY_EMPTY: &str = "표시할 아이콘이 없습니다.";
 
 pub struct TrayCell {
@@ -707,23 +699,15 @@ impl TrayGrid {
     fn rows(&self) -> f32 {
         self.cells.len().div_ceil(TRAY_COLUMNS).max(1) as f32 * TRAY_CELL
     }
-
-    fn footer(painter: &Painter) -> Result<Text> {
-        let width = Self::width() - 2.0 * TRAY_INDENT;
-        painter.text(TRAY_FOOTER, plain(11.0), width, Wrap::Two)
-    }
 }
 
 impl Sheet for TrayGrid {
-    fn size(&self, painter: &Painter) -> Result<(f32, f32)> {
-        let footer = Self::footer(painter)?.height;
-        let height = self.rows() + TRAY_GAP + footer + 2.0 * TRAY_MARGIN;
+    fn size(&self, _: &Painter) -> Result<(f32, f32)> {
+        let height = self.rows() + 2.0 * TRAY_MARGIN;
         Ok((Self::width() + 2.0 * TRAY_MARGIN, height))
     }
 
     fn paint(&self, ui: &Ui) -> Result<()> {
-        let grid = Area::new(TRAY_MARGIN, TRAY_MARGIN, Self::width(), self.rows());
-        ui.card(grid.inset(-CARD_RIM))?;
         for (i, cell) in self.cells.iter().enumerate() {
             let (column, row) = (i % TRAY_COLUMNS, i / TRAY_COLUMNS);
             let x = TRAY_MARGIN + column as f32 * TRAY_CELL;
@@ -748,8 +732,7 @@ impl Sheet for TrayGrid {
             let area = Area::new(x, TRAY_MARGIN, Self::width(), TRAY_CELL);
             ui.label(TRAY_EMPTY, plain(12.0), area, ui.ink(0xB3))?;
         }
-        let y = TRAY_MARGIN + self.rows() + TRAY_GAP;
-        ui.page.text(&Self::footer(ui.painter)?, x, y, ui.ink(0xA6))
+        Ok(())
     }
 }
 

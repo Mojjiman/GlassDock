@@ -5,7 +5,7 @@ use crate::app::Action;
 use crate::canvas::Canvas;
 use crate::lens::Rect;
 use crate::log;
-use crate::look::{Look, WHITE, argb, fade, ink_on, lit};
+use crate::look::{Look, WHITE, argb, fade, ink_on, window_tint};
 use crate::metrics::Edge;
 use crate::paint::{Area, Fill, Font, Page, Painter, Wrap, bold, icons, plain};
 use crate::popup::{GLASS_RADIUS, Popup};
@@ -43,10 +43,11 @@ const WHEEL_STEP: f32 = 60.0;
 
 /// Around what lies on the glass.
 pub const PADDING: f32 = 12.0;
-pub const CARD_RADIUS: f32 = 14.0;
-/// Between cards, and between tiles.
-pub const CARD_GAP: f32 = 8.0;
-pub const PILL: f32 = 32.0;
+/// Between two parts of a sheet, with a line in the middle.
+pub const RULE: f32 = 17.0;
+pub const PILL: f32 = 30.0;
+const SWITCH: (f32, f32) = (34.0, 19.0);
+const SWITCH_GAP: f32 = 3.0;
 /// In shares of its height.
 const BADGE_RADIUS: f32 = 0.28;
 const BADGE_GLYPH: f32 = 0.53;
@@ -56,23 +57,26 @@ const PILL_GLYPH: (f32, f32) = (13.0, 7.0);
 /// A finger's width apart in the other direction counts this much more when an arrow key looks for the next part.
 const ASIDE: f32 = 3.0;
 
-/// The tint over the blurred backdrop, from top to bottom: deep enough to read white on it over a white window.
-fn tint(dark: bool, clear: bool) -> [Color; 2] {
-    let [top, bottom] = if dark {
-        [argb(0xA0, 0x34, 0x37, 0x48), argb(0xBC, 0x18, 0x19, 0x26)]
+/// The tint over the blurred backdrop, from top to bottom: by itself deep enough to read white on it over a white
+/// window.
+fn tint(look: &Look) -> [Color; 2] {
+    let both = if look.dark {
+        [argb(0xA0, 0x2E, 0x2F, 0x33), argb(0xB4, 0x1E, 0x1F, 0x22)]
     } else {
-        [argb(0xA8, 0xFF, 0xFF, 0xFF), argb(0xBC, 0xEC, 0xEE, 0xF5)]
+        [argb(0xA8, 0xFC, 0xFC, 0xFC), argb(0xBC, 0xF0, 0xF0, 0xF1)]
     };
-    if clear {
-        [top, bottom]
-    } else {
-        [fade(top, 0xFF), fade(bottom, 0xFF)]
-    }
+    both.map(|tint| {
+        if look.clear {
+            window_tint(tint, look.window_transparency)
+        } else {
+            fade(tint, 0xFF)
+        }
+    })
 }
 
 /// The glass that everything lies on: its tint and the light along its outline.
 pub fn glass(page: &Page, whole: Area, look: &Look) -> Result<()> {
-    let [top, bottom] = tint(look.dark, look.clear);
+    let [top, bottom] = tint(look);
     page.fill(whole, GLASS_RADIUS, Fill::down(whole, top, bottom))?;
     let (light, rest) = if look.dark {
         (0x48, 0x22)
@@ -196,23 +200,9 @@ impl Ui<'_> {
         fade(self.look.text, alpha)
     }
 
-    /// What the accent colour fills, such as a part that is on.
-    pub fn accent(&self, area: Area) -> Fill {
-        Fill::down(area, lit(self.look.accent), self.look.accent)
-    }
-
-    /// Writing on it.
+    /// Writing on what the accent colour fills.
     pub fn on_accent(&self) -> Color {
         ink_on(self.look.accent)
-    }
-
-    /// The plate below what belongs together.
-    pub fn plate(&self) -> Color {
-        if self.look.dark {
-            self.ink(0x14)
-        } else {
-            fade(WHITE, 0x90)
-        }
     }
 
     /// The plate of the chosen one among several.
@@ -224,16 +214,32 @@ impl Ui<'_> {
         }
     }
 
-    pub fn card(&self, area: Area) -> Result<()> {
-        self.page.fill(area, CARD_RADIUS, self.plate())
+    /// A line between two parts of a sheet, in the middle of the room between them.
+    pub fn rule(&self, room: Area) -> Result<()> {
+        let y = room.y + (room.h - 1.0) / 2.0;
+        self.page
+            .fill(Area { y, h: 1.0, ..room }, 0.0, self.ink(0x18))
     }
 
-    /// A glyph on a plate of the accent colour, in place of an icon.
+    pub fn switch(&self, area: Area, on: bool) -> Result<()> {
+        let area = area.middle(SWITCH.0, SWITCH.1);
+        let side = area.h - 2.0 * SWITCH_GAP;
+        let (fill, x) = if on {
+            (self.look.accent, area.right() - SWITCH_GAP - side)
+        } else {
+            (self.ink(0x30), area.x + SWITCH_GAP)
+        };
+        self.page.fill(area, area.h / 2.0, fill)?;
+        let thumb = Area::new(x, area.y + SWITCH_GAP, side, side);
+        self.page.fill(thumb, side / 2.0, WHITE)
+    }
+
+    /// A glyph on a quiet plate, in place of an icon.
     pub fn badge(&self, area: Area, glyph: &str) -> Result<()> {
-        let radius = area.h * BADGE_RADIUS;
-        self.page.fill(area, radius, self.accent(area))?;
+        self.page
+            .fill(area, area.h * BADGE_RADIUS, self.ink(0x1C))?;
         let font = icons(area.h * BADGE_GLYPH);
-        self.page.centred(glyph, font, area, self.on_accent())
+        self.page.centred(glyph, font, area, self.look.text)
     }
 
     /// A title over a smaller line, which may be empty, in the middle of the area's height.
@@ -272,7 +278,7 @@ impl Ui<'_> {
         let hot = touch.is_some_and(|t| self.touch(area, t));
         let radius = area.h / 2.0;
         let mut ink = if main {
-            self.page.fill(area, radius, self.accent(area))?;
+            self.page.fill(area, radius, self.look.accent)?;
             self.on_accent()
         } else {
             self.page.fill(area, radius, self.ink(0x21))?;
@@ -432,7 +438,6 @@ impl Ui<'_> {
         };
         // The fill starts round and ends straight at the value.
         self.page.inside(part, (0.0, 0.0), || {
-            let fill = Fill::down(track, lit(fill), fill);
             self.page.fill(track, thick / 2.0, fill)
         })
     }

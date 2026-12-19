@@ -1,55 +1,49 @@
-//! What opens on a right click: menus of cards and tiles, drawn like every other flyout. One stays open while what it
+//! What opens on a right click: menus, drawn like every other flyout. One stays open while what it
 //! says is switched, and shows how things are then.
 
 use super::sheets::Open;
 use super::*;
-use crate::flyout::{CARD_GAP, CARD_RADIUS, FAINT, MUTED, PADDING, PILL, Sheet, Touch, Ui};
+use crate::flyout::{FAINT, MUTED, PILL, SCROLL_GUTTER, Sheet, Touch, Ui};
 use crate::paint::{Area, bold, icons, plain};
 use crate::shell::Picture;
 use crate::update::Version;
 use crate::widgets::{MUTE, NEXT, PAUSE, PLAY, PREVIOUS};
 use crate::{ai, shell};
 
-const WIDTH: f32 = 316.0;
+const WIDTH: f32 = 284.0;
+/// Around the rows, whose own corners then follow those of the glass.
+const PADDING: f32 = 6.0;
 const INNER: f32 = WIDTH - 2.0 * PADDING;
-/// Left of the head and of notes, so that they stand in line with the round corners.
-const INDENT: f32 = 4.0;
 /// Above it, itself and below it.
-const HEAD: (f32, f32, f32) = (3.0, 36.0, 12.0);
-const HEAD_GAP: f32 = 11.0;
-const TITLE: f32 = 15.5;
+const HEAD: (f32, f32, f32) = (6.0, 32.0, 5.0);
+const HEAD_GAP: f32 = 10.0;
+const TITLE: f32 = 14.0;
 const SUB: f32 = 12.0;
-const PAGE_HEAD: f32 = 30.0;
-const PAGE_HEAD_BELOW: f32 = 10.0;
-const ROW: f32 = 38.0;
-const ROW_PADDING: f32 = 13.0;
+const ROW: f32 = 34.0;
+const ROW_RADIUS: f32 = 8.0;
+const ROW_PADDING: f32 = 10.0;
 const ROW_GLYPH: f32 = 16.0;
-const ROW_ICON: f32 = 20.0;
-const ROW_TEXT: f32 = 14.0;
-/// Where the text starts, and the line between two rows.
-const ROW_INDENT: f32 = 41.0;
-/// Room for a mark at the end.
-const ROW_END: f32 = 34.0;
-const ROW_LINE: u8 = 0x12;
-const ROW_HOVER: u8 = 0x21;
+const ROW_ICON: f32 = 18.0;
+const ROW_TEXT: f32 = 13.5;
+/// Where the text starts.
+const ROW_INDENT: f32 = 37.0;
+/// Room for a mark at the end, and for a switch.
+const ROW_END: f32 = 32.0;
+const ROW_SWITCH: f32 = 34.0;
+const ROW_HOVER: u8 = 0x1C;
 /// More rows than this scroll.
 const ROWS_MOST: usize = 9;
+/// The room with a line between two groups of rows.
+const LINE: f32 = 11.0;
 const DISABLED: u8 = 0x60;
+const OFF_OPACITY: f32 = 0.42;
 /// In dark and in light.
 const DANGER: (Color, Color) = (rgb(0xFF, 0x7A, 0x7F), rgb(0xC4, 0x2B, 0x1C));
-const COLUMNS: usize = 3;
-const TILE_WIDE: f32 = (INNER - (COLUMNS - 1) as f32 * CARD_GAP) / COLUMNS as f32;
-const TILE_HIGH: f32 = 66.0;
-const TILE_GLYPH: f32 = 19.0;
-const TILE_TEXT: f32 = 12.5;
-const EDGES_HIGH: f32 = 46.0;
-const EDGE: (f32, f32) = (34.0, 25.0);
-const EDGE_RADIUS: f32 = 7.0;
-const EDGE_GAP: f32 = 6.0;
+const EDGE: (f32, f32) = (28.0, 20.0);
+const EDGE_RADIUS: f32 = 5.0;
+const EDGE_GAP: f32 = 4.0;
 /// The dock in the picture of a screen: its length, its thickness and how far it is from the edge.
-const EDGE_DOCK: (f32, f32, f32) = (14.0, 3.0, 5.0);
-const NOTE_ABOVE: f32 = 11.0;
-const NOTE_HIGH: f32 = 17.0;
+const EDGE_DOCK: (f32, f32, f32) = (12.0, 2.5, 3.5);
 
 const BACK: &str = "\u{E72B}";
 const FORWARD: &str = "\u{E76C}";
@@ -141,15 +135,16 @@ struct Item {
     action: Action,
     /// It is switched on, or chosen.
     on: bool,
+    /// It shows a switch.
+    switch: bool,
     works: bool,
     danger: bool,
 }
 
 enum Entry {
     Item(Item),
-    /// What follows gets a card of its own.
+    /// Between two groups of rows.
     Line,
-    Tiles(Vec<Item>),
     /// The dock's place.
     Edges(Edge),
     Note(&'static str),
@@ -162,16 +157,9 @@ impl Item {
             label: label.into(),
             action,
             on: false,
+            switch: false,
             works: true,
             danger: false,
-        }
-    }
-
-    fn tile(glyph: &'static str, label: &str, action: Action, on: bool, works: bool) -> Self {
-        Self {
-            on,
-            works,
-            ..Self::new(Mark::Glyph(glyph), label, action)
         }
     }
 }
@@ -183,6 +171,10 @@ impl Entry {
 
     fn picture(picture: Picture, label: impl Into<String>, action: Action) -> Self {
         Self::Item(Item::new(Mark::Picture(picture), label, action))
+    }
+
+    fn switch(glyph: &'static str, label: &str, action: Action, on: bool) -> Self {
+        Self::new(glyph, label, action).with(|item| (item.on, item.switch) = (on, true))
     }
 
     fn with(mut self, change: impl FnOnce(&mut Item)) -> Self {
@@ -223,79 +215,32 @@ pub struct MenuSheet {
     scale: f32,
 }
 
-/// Entries that are drawn as one.
-enum Block<'a> {
-    Card(Vec<&'a Item>),
-    Tiles(&'a [Item]),
-    Edges(Edge),
-    Note(&'a str),
-}
-
-impl Block<'_> {
-    fn height(&self) -> f32 {
-        match self {
-            Self::Card(rows) => rows.len().min(ROWS_MOST) as f32 * ROW,
-            Self::Tiles(tiles) => {
-                let rows = tiles.len().div_ceil(COLUMNS) as f32;
-                rows * (TILE_HIGH + CARD_GAP) - CARD_GAP
-            }
-            Self::Edges(_) => EDGES_HIGH,
-            Self::Note(_) => NOTE_ABOVE - CARD_GAP + NOTE_HIGH,
-        }
-    }
-}
-
 impl MenuSheet {
-    fn blocks(&self) -> Vec<Block<'_>> {
-        let mut blocks = Vec::new();
-        let mut card = Vec::new();
-        for entry in &self.entries {
-            if let Entry::Item(item) = entry {
-                card.push(item);
-                continue;
-            }
-            if !card.is_empty() {
-                blocks.push(Block::Card(std::mem::take(&mut card)));
-            }
-            match entry {
-                Entry::Tiles(tiles) => blocks.push(Block::Tiles(tiles)),
-                Entry::Edges(edge) => blocks.push(Block::Edges(*edge)),
-                Entry::Note(text) => blocks.push(Block::Note(text)),
-                Entry::Item(_) | Entry::Line => {}
-            }
-        }
-        if !card.is_empty() {
-            blocks.push(Block::Card(card));
-        }
-        blocks
-    }
-
-    fn head_height(&self) -> f32 {
-        let (above, high, below) = HEAD;
-        match self.page {
-            Some(_) => above + PAGE_HEAD + PAGE_HEAD_BELOW,
-            None => above + high + below,
-        }
-    }
-
-    fn paint_page_head(&self, ui: &Ui, row: Area, page: Page) -> Result<()> {
-        let back = Area { w: row.h, ..row };
-        let touch = Touch::click(Action::MenuPage(None)).tip("뒤로");
-        ui.round_button(back, BACK, 12.0, true, touch)?;
-        let x = back.right() + HEAD_GAP;
-        let title = Area::new(x, row.y, row.right() - x, row.h);
-        ui.label(page.title(), bold(TITLE), title, ui.look.text)?;
-        Ok(())
+    /// The rows between two lines.
+    fn groups(&self) -> impl Iterator<Item = &[Entry]> {
+        let groups = self.entries.split(|e| matches!(e, Entry::Line));
+        groups.filter(|rows| !rows.is_empty())
     }
 
     fn paint_head(&self, ui: &Ui) -> Result<()> {
-        let (x, y) = (PADDING + INDENT, PADDING + HEAD.0);
-        let wide = INNER - 2.0 * INDENT;
-        if let Some(page) = self.page {
-            return self.paint_page_head(ui, Area::new(x, y, wide, PAGE_HEAD), page);
-        }
-        let row = Area::new(x, y, wide, HEAD.1);
+        let x = PADDING + ROW_PADDING;
+        let wide = INNER - 2.0 * ROW_PADDING;
+        let row = Area::new(x, PADDING + HEAD.0, wide, HEAD.1);
         let mark = Area { w: row.h, ..row };
+        let x = mark.right() + HEAD_GAP;
+        if let Some(page) = self.page {
+            // In line with the rows' glyphs and names.
+            let glyph = Area {
+                w: ROW_GLYPH,
+                ..row
+            };
+            let touch = Touch::click(Action::MenuPage(None)).tip("뒤로");
+            ui.round_button(glyph.middle(28.0, 28.0), BACK, 13.0, false, touch)?;
+            let x = PADDING + ROW_INDENT;
+            let title = Area::new(x, row.y, row.right() - x, row.h);
+            ui.label(page.title(), bold(TITLE), title, ui.look.text)?;
+            return Ok(());
+        }
         match &self.head.mark {
             Mark::Glyph(glyph) => ui.badge(mark, glyph)?,
             Mark::Picture(picture) => {
@@ -309,32 +254,43 @@ impl MenuSheet {
             let wide = ui.pill_width("설정", Some(SETTINGS))?;
             let button = Area::new(right - wide, row.y, wide, row.h).middle(wide, PILL);
             let touch = Touch::click(Action::Settings);
-            ui.pill(button, Some(SETTINGS), "설정", true, Some(touch))?;
+            ui.pill(button, Some(SETTINGS), "설정", false, Some(touch))?;
             right = button.x - HEAD_GAP;
         }
-        let x = mark.right() + HEAD_GAP;
         let texts = Area::new(x, row.y, right - x, row.h);
         ui.titles(texts, (&self.head.title, TITLE), (&self.head.sub, SUB))
     }
 
-    fn paint_card(&self, ui: &Ui, card: Area, rows: &[&Item]) -> Result<()> {
-        ui.card(card)?;
-        let paint = || {
-            for (i, item) in rows.iter().enumerate() {
-                let row = Area::new(card.x, card.y + i as f32 * ROW, card.w, ROW);
-                self.paint_row(ui, row, item, i > 0)?;
+    fn paint_rows(&self, ui: &Ui, area: Area, rows: &[Entry]) -> Result<()> {
+        let paint = |wide: f32| {
+            for (i, entry) in rows.iter().enumerate() {
+                let row = Area::new(area.x, area.y + i as f32 * ROW, wide, ROW);
+                match entry {
+                    Entry::Item(item) => self.paint_row(ui, row, item)?,
+                    Entry::Edges(now) => paint_edges(ui, row, *now)?,
+                    Entry::Note(text) => {
+                        let (x, wide) = (row.x + ROW_PADDING, row.w - 2.0 * ROW_PADDING);
+                        let line = Area { x, w: wide, ..row };
+                        ui.label(text, plain(SUB), line, ui.ink(MUTED))?;
+                    }
+                    Entry::Line => {}
+                }
             }
             Ok(())
         };
         if rows.len() > ROWS_MOST {
-            return ui.scrolled(card, rows.len() as f32 * ROW, paint);
+            let wide = area.w + PADDING - SCROLL_GUTTER;
+            let view = Area { w: wide, ..area };
+            return ui.scrolled(view, rows.len() as f32 * ROW, || paint(wide));
         }
-        ui.page.rounded(card, CARD_RADIUS, paint)
+        paint(area.w)
     }
 
-    fn paint_row(&self, ui: &Ui, row: Area, item: &Item, line: bool) -> Result<()> {
+    fn paint_row(&self, ui: &Ui, row: Area, item: &Item) -> Result<()> {
         let leads = matches!(item.action, Action::MenuPage(Some(_)));
-        let end = if leads || item.on {
+        let end = if item.switch {
+            ROW_PADDING + ROW_SWITCH + ROW_PADDING
+        } else if leads || item.on {
             ROW_END
         } else {
             ROW_PADDING
@@ -348,12 +304,8 @@ impl MenuSheet {
                 touch = touch.tip(&item.label);
             }
             if ui.touch(row, touch) {
-                ui.page.fill(row, 0.0, ui.ink(ROW_HOVER))?;
+                ui.page.fill(row, ROW_RADIUS, ui.ink(ROW_HOVER))?;
             }
-        }
-        if line {
-            let line = Area::new(x, row.y, row.right() - x, 1.0);
-            ui.page.fill(line, 0.0, ui.ink(ROW_LINE))?;
         }
         let ink = match (item.works, item.danger) {
             (false, _) => ui.ink(DISABLED),
@@ -372,6 +324,16 @@ impl MenuSheet {
             }
         }
         ui.label(&item.label, font, text, ink)?;
+        if item.switch {
+            let x = row.right() - ROW_PADDING - ROW_SWITCH;
+            let place = Area::new(x, row.y, ROW_SWITCH, row.h);
+            let draw = || ui.switch(place, item.on);
+            return if item.works {
+                draw()
+            } else {
+                ui.page.faded(place, OFF_OPACITY, draw)
+            };
+        }
         let end = Area::new(row.right() - ROW_PADDING - 12.0, row.y, 12.0, row.h);
         if leads {
             ui.page.centred(FORWARD, icons(10.0), end, ui.ink(FAINT))?;
@@ -380,77 +342,48 @@ impl MenuSheet {
         }
         Ok(())
     }
+}
 
-    fn paint_tile(&self, ui: &Ui, tile: Area, item: &Item) -> Result<()> {
-        let hot = item.works && ui.touch(tile, Touch::click(item.action.clone()));
-        let mut ink = ui.look.text;
-        if item.on {
-            ui.page.fill(tile, CARD_RADIUS, ui.accent(tile))?;
+/// The dock's place, as pictures of a screen.
+fn paint_edges(ui: &Ui, row: Area, now: Edge) -> Result<()> {
+    let mark = Area::new(row.x + ROW_PADDING, row.y, ROW_GLYPH, row.h);
+    ui.page
+        .centred("\u{E90C}", icons(ROW_GLYPH), mark, ui.look.text)?;
+    let (w, h) = EDGE;
+    let mut x = row.right() - ROW_PADDING + EDGE_GAP - EDGES.len() as f32 * (w + EDGE_GAP);
+    let from = row.x + ROW_INDENT;
+    let text = Area::new(from, row.y, x - from, row.h);
+    ui.label("도크 위치", plain(ROW_TEXT), text, ui.look.text)?;
+    for (edge, name) in EDGES {
+        let screen = Area::new(x, row.y + (row.h - h) / 2.0, w, h);
+        let hot = ui.touch(screen, Touch::click(Action::MoveDock(edge)).tip(name));
+        let mut ink = ui.ink(0xB8);
+        if edge == now {
+            ui.page.fill(screen, EDGE_RADIUS, ui.look.accent)?;
             ink = ui.on_accent();
         } else {
-            ui.card(tile)?;
+            let plate = ui.ink(if hot { 0x2C } else { 0x17 });
+            ui.page.fill(screen, EDGE_RADIUS, plate)?;
         }
-        if hot {
-            ui.page.fill(tile, CARD_RADIUS, fade(ink, 0x18))?;
-        }
-        if !item.works {
-            ink = fade(ink, if item.on { 0xA0 } else { DISABLED });
-        }
-        let glyph = Area::new(tile.x, tile.y + 11.0, tile.w, TILE_GLYPH);
-        if let Mark::Glyph(text) = &item.mark {
-            ui.page.centred(text, icons(TILE_GLYPH), glyph, ink)?;
-        }
-        let font = if item.on {
-            bold(TILE_TEXT)
-        } else {
-            plain(TILE_TEXT)
+        let (long, thick, away) = EDGE_DOCK;
+        let middle = screen.middle(long, long);
+        let dock = match edge {
+            Edge::Bottom => Area::new(middle.x, screen.bottom() - away - thick, long, thick),
+            Edge::Top => Area::new(middle.x, screen.y + away, long, thick),
+            Edge::Left => Area::new(screen.x + away, middle.y, thick, long),
+            Edge::Right => Area::new(screen.right() - away - thick, middle.y, thick, long),
         };
-        let text = Area::new(tile.x, glyph.bottom() + 7.0, tile.w, 18.0);
-        ui.page.centred(&item.label, font, text, ink)
+        ui.page.fill(dock, thick / 2.0, ink)?;
+        x += w + EDGE_GAP;
     }
-
-    fn paint_edges(&self, ui: &Ui, card: Area, now: Edge) -> Result<()> {
-        ui.card(card)?;
-        let mark = Area::new(card.x + ROW_PADDING, card.y, ROW_GLYPH, card.h);
-        ui.page
-            .centred("\u{E90C}", icons(ROW_GLYPH), mark, ui.look.text)?;
-        let (w, h) = EDGE;
-        let mut x = card.right() - ROW_PADDING + EDGE_GAP - EDGES.len() as f32 * (w + EDGE_GAP);
-        let from = card.x + ROW_INDENT;
-        let text = Area::new(from, card.y, x - from, card.h);
-        ui.label("도크 위치", plain(ROW_TEXT), text, ui.look.text)?;
-        for (edge, name) in EDGES {
-            let screen = Area::new(x, card.y + (card.h - h) / 2.0, w, h);
-            let hot = ui.touch(screen, Touch::click(Action::MoveDock(edge)).tip(name));
-            let mut ink = ui.ink(0xB8);
-            if edge == now {
-                ui.page.fill(screen, EDGE_RADIUS, ui.accent(screen))?;
-                ink = ui.on_accent();
-            } else {
-                let plate = ui.ink(if hot { 0x2C } else { 0x17 });
-                ui.page.fill(screen, EDGE_RADIUS, plate)?;
-            }
-            let (long, thick, away) = EDGE_DOCK;
-            let middle = screen.middle(long, long);
-            let dock = match edge {
-                Edge::Bottom => Area::new(middle.x, screen.bottom() - away - thick, long, thick),
-                Edge::Top => Area::new(middle.x, screen.y + away, long, thick),
-                Edge::Left => Area::new(screen.x + away, middle.y, thick, long),
-                Edge::Right => Area::new(screen.right() - away - thick, middle.y, thick, long),
-            };
-            ui.page.fill(dock, thick / 2.0, ink)?;
-            x += w + EDGE_GAP;
-        }
-        Ok(())
-    }
+    Ok(())
 }
 
 impl Sheet for MenuSheet {
     fn size(&self, _: &Painter) -> Result<(f32, f32)> {
-        let blocks = self.blocks();
-        let gaps = blocks.len().saturating_sub(1) as f32 * CARD_GAP;
-        let inner: f32 = blocks.iter().map(Block::height).sum();
-        Ok((WIDTH, 2.0 * PADDING + self.head_height() + inner + gaps))
+        let (above, high, below) = HEAD;
+        let rows: f32 = self.groups().map(|rows| LINE + height(rows)).sum();
+        Ok((WIDTH, 2.0 * PADDING + above + high + below + rows))
     }
 
     fn back(&self) -> Option<Action> {
@@ -459,29 +392,21 @@ impl Sheet for MenuSheet {
 
     fn paint(&self, ui: &Ui) -> Result<()> {
         self.paint_head(ui)?;
-        let mut y = PADDING + self.head_height();
-        for block in self.blocks() {
-            let area = Area::new(PADDING, y, INNER, block.height());
-            match &block {
-                Block::Card(rows) => self.paint_card(ui, area, rows)?,
-                Block::Tiles(tiles) => {
-                    for (i, item) in tiles.iter().enumerate() {
-                        let x = area.x + (i % COLUMNS) as f32 * (TILE_WIDE + CARD_GAP);
-                        let y = area.y + (i / COLUMNS) as f32 * (TILE_HIGH + CARD_GAP);
-                        self.paint_tile(ui, Area::new(x, y, TILE_WIDE, TILE_HIGH), item)?;
-                    }
-                }
-                Block::Edges(now) => self.paint_edges(ui, area, *now)?,
-                Block::Note(text) => {
-                    let y = area.bottom() - NOTE_HIGH;
-                    let line = Area::new(area.x + INDENT, y, area.w - 2.0 * INDENT, NOTE_HIGH);
-                    ui.label(text, plain(SUB), line, ui.ink(MUTED))?;
-                }
-            }
-            y = area.bottom() + CARD_GAP;
+        let (above, high, below) = HEAD;
+        let mut y = PADDING + above + high + below;
+        for rows in self.groups() {
+            let (x, wide) = (PADDING + ROW_PADDING, INNER - 2.0 * ROW_PADDING);
+            ui.rule(Area::new(x, y, wide, LINE))?;
+            let area = Area::new(PADDING, y + LINE, INNER, height(rows));
+            self.paint_rows(ui, area, rows)?;
+            y = area.bottom();
         }
         Ok(())
     }
+}
+
+fn height(rows: &[Entry]) -> f32 {
+    rows.len().min(ROWS_MOST) as f32 * ROW
 }
 
 fn settings_entry() -> Entry {
@@ -647,19 +572,18 @@ impl App {
             menu.push(Entry::new(DOWNLOAD, label, Action::Update));
         }
         let (hides, locked) = (s.auto_hide.enabled, s.locked);
-        let tile = |glyph, label, action, on| Item::tile(glyph, label, action, on, true);
         let manager = Action::Open("taskmgr.exe");
         let taskbar = Action::Open("ms-settings:taskbar");
         menu.extend([
-            Entry::Tiles(vec![
-                tile(HIDE, "자동 숨기기", Action::AutoHide(!hides), hides),
-                tile("\u{E72E}", "도크 잠그기", Action::Lock(!locked), locked),
-                tile("\u{E9D9}", "작업 관리자", manager, false),
-            ]),
+            Entry::switch(HIDE, "자동 숨기기", Action::AutoHide(!hides), hides),
+            Entry::switch("\u{E72E}", "도크 잠그기", Action::Lock(!locked), locked),
             Entry::Edges(s.metrics.edge),
+            Entry::Line,
             Page::Widgets.entry(ADD),
             Page::Tiles.entry(TILES),
             Page::Folders.entry(FOLDER).with(|i| i.works = !locked),
+            Entry::Line,
+            Entry::new("\u{E9D9}", "작업 관리자", manager),
             Entry::new(OPEN, "Windows 작업 표시줄 설정", taskbar),
             Entry::Line,
             Entry::new("\u{E7E8}", "GlassDock 종료", Action::Quit),
@@ -880,15 +804,11 @@ impl App {
             } else {
                 Action::AddWidget(w.kind())
             };
-            Item::tile(w.glyph(), w.name(), action, there, !s.locked)
+            let entry = Entry::switch(w.glyph(), w.name(), action, there);
+            entry.with(|item| item.works = !s.locked)
         };
         let offered = Widget::ALL.into_iter().filter(|w| w.available());
-        let note = if s.locked {
-            LOCKED
-        } else {
-            "색칠된 칸은 지금 도크에 있는 위젯이에요."
-        };
-        vec![Entry::Tiles(offered.map(tile).collect()), Entry::Note(note)]
+        noted(offered.map(tile).collect(), s.locked)
     }
 
     /// The built-in tiles, so that a hidden one can be brought back.
@@ -897,14 +817,10 @@ impl App {
         let tiles = SYSTEM_TILES.map(|(kind, label, glyph)| {
             let shown = s.tiles.iter().any(|t| t.kind == kind && t.enabled);
             let action = Action::ShowTile(kind.into(), !shown);
-            Item::tile(glyph, label, action, shown, !s.locked)
+            let entry = Entry::switch(glyph, label, action, shown);
+            entry.with(|item| item.works = !s.locked)
         });
-        let note = if s.locked {
-            LOCKED
-        } else {
-            "색칠된 칸이 도크에 보여요. 눌러서 켜고 꺼요."
-        };
-        vec![Entry::Tiles(tiles.into()), Entry::Note(note)]
+        noted(tiles.into(), s.locked)
     }
 
     fn folder_entries(&self) -> Vec<Entry> {
@@ -951,6 +867,14 @@ impl App {
         };
         self.menu(&of, None)
     }
+}
+
+/// Says why nothing can be switched.
+fn noted(mut entries: Vec<Entry>, locked: bool) -> Vec<Entry> {
+    if locked {
+        entries.extend([Entry::Line, Entry::Note(LOCKED)]);
+    }
+    entries
 }
 
 fn group_entries(item: &apps::Item) -> [Entry; 2] {
@@ -1019,28 +943,23 @@ mod tests {
     }
 
     #[test]
-    fn rows_between_lines_share_a_card() {
+    fn lines_without_rows_between_them_are_one() {
         let edges = Entry::Edges(Edge::Top);
         let menu = sheet(vec![
             Entry::Line,
             row(),
-            row(),
+            edges,
+            Entry::Line,
             Entry::Line,
             row(),
-            edges,
-            row(),
         ]);
-        let rows = |b: &Block| match b {
-            Block::Card(rows) => rows.len(),
-            _ => 0,
-        };
-        let shape: Vec<_> = menu.blocks().iter().map(rows).collect();
-        assert_eq!(shape, [2, 1, 0, 1]);
+        let shape: Vec<_> = menu.groups().map(<[Entry]>::len).collect();
+        assert_eq!(shape, [2, 1]);
     }
 
     #[test]
     fn many_windows_do_not_make_the_menu_longer() {
-        let high = |n: usize| sheet((0..n).map(|_| row()).collect()).blocks()[0].height();
+        let high = |n: usize| height(&(0..n).map(|_| row()).collect::<Vec<_>>());
         assert_eq!(high(ROWS_MOST), high(40));
         assert!(high(2) < high(3));
     }

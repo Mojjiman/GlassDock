@@ -87,11 +87,11 @@ const MOUSE_YELLOW: i32 = 20;
 const MOUSE_UNKNOWN_ALPHA: u8 = 0x73;
 
 /// Two hues for each state: the bars use the first, the rings run from one to the other.
-pub fn colours(fullness: Fullness) -> [Color; 2] {
+pub fn colour(fullness: Fullness) -> Color {
     match fullness {
-        Fullness::Fine => [rgb(0x34, 0xC7, 0x59), rgb(0x30, 0xD5, 0xC8)],
-        Fullness::Warn => [rgb(0xFF, 0xB0, 0x20), rgb(0xFF, 0x7A, 0x00)],
-        Fullness::Danger => [rgb(0xFF, 0x45, 0x3A), rgb(0xFF, 0x2D, 0x78)],
+        Fullness::Fine => rgb(0x34, 0xC7, 0x59),
+        Fullness::Warn => rgb(0xFF, 0xB0, 0x20),
+        Fullness::Danger => rgb(0xFF, 0x45, 0x3A),
     }
 }
 
@@ -203,20 +203,14 @@ impl Widget {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Media => {
-                "재생 중인 음악·영상을 보여 주고 바로 넘길 수 있어요. 누르면 크게 보이고 앱별 소리도 맞춰요."
-            }
-            Self::Volume => "소리 크기를 보여 줘요. 누르면 조절 창이 열리고, 휠을 굴려도 바뀌어요.",
-            Self::Cpu => "컴퓨터가 얼마나 바쁜지 %로 보여 줘요.",
-            Self::Memory => "메모리(RAM)를 얼마나 쓰고 있는지 보여 줘요.",
-            Self::Network => "지금 내려받고 올리는 속도를 보여 줘요.",
-            Self::Ai => {
-                "Claude·ChatGPT(Codex)의 5시간·주간 사용 한도를 보여 줘요. 눌러서 하나만 볼지 둘 다 볼지 골라요."
-            }
+            Self::Media => "재생 중인 음악·영상을 보고 바로 넘겨요. 누르면 크게 보여요.",
+            Self::Volume => "휠을 굴려 바로 조절해요. 누르면 앱별로 맞출 수 있어요.",
+            Self::Cpu => "컴퓨터가 얼마나 바쁜지 보여 줘요.",
+            Self::Memory => "메모리(RAM)를 얼마나 쓰는지 보여 줘요.",
+            Self::Network => "지금 내려받고 올리는 속도예요.",
+            Self::Ai => "Claude와 ChatGPT(Codex)의 5시간·주간 한도예요.",
             Self::Battery => "남은 배터리와 충전 중인지 보여 줘요.",
-            Self::Mouse => {
-                "마우스 모양이 배터리만큼 차 있어요. 로지텍·레이저 무선 마우스를 지원해요."
-            }
+            Self::Mouse => "로지텍·레이저 무선 마우스의 남은 배터리예요.",
         }
     }
 
@@ -694,7 +688,7 @@ fn paint_ai(page: &Page, whole: Area, m: &Metrics, look: &Look, r: &Readings) ->
                 w: bar.w * used as f32 / 100.0,
                 ..bar
             };
-            let [colour, _] = colours(ai::fullness(used));
+            let colour = colour(ai::fullness(used));
             page.fill(part, thick.min(part.w) / 2.0, colour)?;
         }
 
@@ -763,7 +757,7 @@ fn paint_mouse(
         // A gap inside the outline keeps the level readable on any wallpaper.
         let tank = body.inset(2.0 * line);
         let level = tank.h * reading.percent.max(MOUSE_LEAST) as f32 / 100.0;
-        let [colour, _] = colours(match reading.percent {
+        let colour = colour(match reading.percent {
             MOUSE_GREEN.. => Fullness::Fine,
             MOUSE_YELLOW.. => Fullness::Warn,
             _ => Fullness::Danger,

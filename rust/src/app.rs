@@ -8,7 +8,7 @@ use crate::images::Images;
 use crate::json::Value;
 use crate::launch::{Job, Launcher};
 use crate::lens::Rect;
-use crate::look::{Look, fade, rgb};
+use crate::look::{Look, rgb};
 use crate::media::Command;
 use crate::metrics::Edge;
 use crate::paint::Painter;
@@ -595,6 +595,14 @@ impl App {
         set_timer(self.host, SAVE, SAVE_MS);
         self.desktop_changed(&before);
         self.tell_settings(|app| News::Settings(Box::new(app.store.now.clone())));
+        let thinned = Settings {
+            transparency: self.store.now.transparency,
+            window_transparency: self.store.now.window_transparency,
+            ..before.clone()
+        };
+        if before != self.store.now && thinned == self.store.now {
+            return self.dock.thin(&self.store.now);
+        }
         let viewed = before.ai_view != self.store.now.ai_view;
         // Pins and tiles only change the row.
         let now = &self.store.now;

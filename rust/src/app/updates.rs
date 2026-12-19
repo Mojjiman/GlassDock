@@ -447,34 +447,73 @@ impl App {
     }
 
     pub(super) fn settings_asked(&mut self) -> Result<()> {
-        while let Some((_, asks)) = &self.settings_window
-            && let Ok(ask) = asks.try_recv()
-        {
-            match ask {
-                Ask::Set(path, value) => self.change(|all| all.set(path, value))?,
-                Ask::Widget(kind, true) => self.change(|all| pins::add_widget(all, kind))?,
-                Ask::Widget(kind, false) => self.change(|all| pins::remove_tile(all, kind))?,
-                Ask::Update => {
-                    if PUBLISHED && self.updates.found.is_some() {
-                        self.install_update();
-                    } else {
-                        self.check_update(true);
-                    }
-                    self.show_update()?;
-                }
-                Ask::Open(path) => drop(self.launcher.run(Job::Open(path), false)),
-                Ask::Locate(path) => drop(self.launcher.run(Job::Locate(path), false)),
-                Ask::Quit => unsafe { PostQuitMessage(0) },
-                Ask::Closed => self.settings_window = None,
+        while let Some((_, asks)) = &self.settings_window {
+            let asks = newest(asks.try_iter());
+            if asks.is_empty() {
+                break;
             }
+            for ask in asks {
+                self.settings_ask(ask)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn settings_ask(&mut self, ask: Ask) -> Result<()> {
+        match ask {
+            Ask::Set(path, value) => self.change(|all| all.set(path, value))?,
+            Ask::Widget(kind, true) => self.change(|all| pins::add_widget(all, kind))?,
+            Ask::Widget(kind, false) => self.change(|all| pins::remove_tile(all, kind))?,
+            Ask::Update => {
+                if PUBLISHED && self.updates.found.is_some() {
+                    self.install_update();
+                } else {
+                    self.check_update(true);
+                }
+                self.show_update()?;
+            }
+            Ask::Open(path) => drop(self.launcher.run(Job::Open(path), false)),
+            Ask::Locate(path) => drop(self.launcher.run(Job::Locate(path), false)),
+            Ask::Quit => unsafe { PostQuitMessage(0) },
+            Ask::Closed => self.settings_window = None,
         }
         Ok(())
     }
 }
 
+/// Without what the one after it replaces: a slider may be dragged faster than the dock follows.
+fn newest(asks: impl Iterator<Item = Ask>) -> Vec<Ask> {
+    let mut kept: Vec<Ask> = Vec::new();
+    for ask in asks {
+        if let (Some(Ask::Set(old, _)), Ask::Set(new, _)) = (kept.last(), &ask)
+            && old == new
+        {
+            kept.pop();
+        }
+        kept.push(ask);
+    }
+    kept
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_slider_s_last_place_counts() {
+        let set = |path, value: f64| Ask::Set(path, value.into());
+        let asks = [
+            set("a", 1.0),
+            set("a", 2.0),
+            set("b", 1.0),
+            Ask::Quit,
+            set("b", 2.0),
+        ];
+        let kept = newest(asks.into_iter());
+        let kept: Vec<_> = kept.iter().map(|ask| format!("{ask:?}")).collect();
+        let wanted = [set("a", 2.0), set("b", 1.0), Ask::Quit, set("b", 2.0)];
+        assert_eq!(kept, wanted.map(|ask| format!("{ask:?}")));
+    }
 
     #[test]
     fn the_card_says_what_happens() {
