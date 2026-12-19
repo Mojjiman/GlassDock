@@ -96,9 +96,9 @@ impl NameBox {
         scale: f32,
     ) -> Result<Self> {
         let back = if look.dark {
-            rgb(0x25, 0x26, 0x2E)
+            rgb(0x2E, 0x31, 0x40)
         } else {
-            rgb(0xF7, 0xF8, 0xFA)
+            rgb(0xF6, 0xF7, 0xFB)
         };
         let style = WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
         let frame = window::create(Role::Edit, "GlassDock", style, Some(owner))?;

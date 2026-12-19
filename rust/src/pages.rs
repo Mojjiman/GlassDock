@@ -1,29 +1,41 @@
 //! What the settings window says and which setting each control changes. Port of `SettingsWindow`'s pages.
 //! Wording: 해요체 throughout, and what the user sees or does rather than how it works inside.
 
-use crate::json::Value;
+use crate::look;
 use crate::settings::{Settings, root};
 use crate::update::Version;
 use crate::widgets::Widget;
 use crate::{log, metrics::Edge};
 use std::path::PathBuf;
+use windows::UI::Color;
 
 /// The pages' names and glyphs.
 pub const PAGES: [(&str, &str); 7] = [
     ("모양", "\u{E790}"),
-    ("도크", "\u{E8A9}"),
+    ("도크", "\u{E90C}"),
     ("앱", "\u{E71D}"),
-    ("위젯", "\u{F034}"),
+    ("위젯", "\u{F246}"),
     ("단축키", "\u{E765}"),
     ("일반", "\u{E713}"),
-    ("고급", "\u{E9F5}"),
+    ("고급", "\u{E90F}"),
 ];
 
 /// How much icons can be set to grow.
 const SCALES: (f64, f64) = (1.1, 2.0);
 const GAPS: (f64, f64) = (0.0, 40.0);
 const SPACINGS: (f64, f64) = (0.0, 24.0);
-pub const WRONG_COLOUR: &str = "#3B82F6처럼 # 뒤에 여섯 자리로 써 주세요.";
+/// Accent colours to choose from, between Windows' own and the user's.
+pub const ACCENTS: [&str; 5] = ["#8B5CF6", "#EC4899", "#EF4444", "#F59E0B", "#22C55E"];
+pub const ACCENT_PATH: &str = "appearance.accentColor";
+pub const STYLE_PATH: &str = "appearance.style";
+pub const STYLES: [(&str, &str); 6] = [
+    ("liquidGlass", "리퀴드"),
+    ("frosted", "프로스트"),
+    ("clear", "클리어"),
+    ("midnight", "미드나이트"),
+    ("black", "블랙"),
+    ("white", "화이트"),
+];
 
 /// The update card's text and button, as the dock knows them.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -57,10 +69,57 @@ pub enum Control {
         range: (f64, f64),
         step: f64,
     },
-    /// The accent colour, typed in.
-    Colour,
+    /// Pictures of the glass styles.
+    Styles(String),
+    /// The accent colour's dots: Windows' own, `ACCENTS`, and the one for the user's own. The chosen one's place.
+    Accents(usize),
+    /// A part of the user's own accent colour.
+    Strip(Strip, Color),
+    /// It typed in.
+    Hex(Color),
     Widget(Widget, bool),
     Button(&'static str, Does),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Strip {
+    Hue,
+    Light,
+}
+
+impl Strip {
+    /// The lightness at the strip's ends: past them the hue would get lost.
+    const LIGHT: (f32, f32) = (0.15, 0.88);
+    /// A grey gets this saturation when it is given a hue.
+    const SATURATION: f32 = 0.8;
+
+    /// Where on the strip the colour is, 0 to 1.
+    pub fn share(self, colour: Color) -> f32 {
+        let [hue, _, light] = look::hsl(colour);
+        let (dark, bright) = Self::LIGHT;
+        match self {
+            Self::Hue => hue,
+            Self::Light => ((light - dark) / (bright - dark)).clamp(0.0, 1.0),
+        }
+    }
+
+    pub fn at(self, colour: Color, share: f32) -> Color {
+        let [hue, saturation, light] = look::hsl(colour);
+        let share = share.clamp(0.0, 1.0);
+        let (dark, bright) = Self::LIGHT;
+        match self {
+            // The end is red again, like the start.
+            Self::Hue => {
+                let saturation = if saturation < 0.1 {
+                    Self::SATURATION
+                } else {
+                    saturation
+                };
+                look::from_hsl([share.min(0.999), saturation, light.clamp(dark, bright)])
+            }
+            Self::Light => look::from_hsl([hue, saturation, dark + share * (bright - dark)]),
+        }
+    }
 }
 
 impl Control {
@@ -75,16 +134,40 @@ impl Control {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Card {
-    pub title: &'static str,
-    pub text: String,
+pub struct Knob {
     pub control: Control,
     /// It means something with the other settings as they are.
     pub on: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    pub glyph: Option<&'static str>,
+    pub title: &'static str,
+    pub text: String,
+    pub knobs: Vec<Knob>,
+}
+
+impl Card {
+    pub fn on(&self) -> bool {
+        self.knobs.iter().any(|k| k.on)
+    }
+}
+
+/// What the pages show besides the settings.
+#[derive(Clone, Debug, Default)]
+pub struct Facts {
+    pub update: UpdateCard,
+    /// A problem report is being made.
+    pub reporting: bool,
+    /// The user is making an accent colour.
+    pub own_accent: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Block {
+    /// The dock on the wallpaper.
+    Preview,
     Section(&'static str),
     Card(Card),
     Note(String),
@@ -95,80 +178,99 @@ fn card(title: &'static str, text: impl Into<String>, control: Control) -> Block
 }
 
 fn card_if(on: bool, title: &'static str, text: impl Into<String>, control: Control) -> Block {
+    card_of(title, text, vec![Knob { control, on }])
+}
+
+fn card_of(title: &'static str, text: impl Into<String>, knobs: Vec<Knob>) -> Block {
     Block::Card(Card {
+        glyph: None,
         title,
         text: text.into(),
-        control,
-        on,
+        knobs,
     })
 }
 
-/// What a page shows with these settings. `reporting`: a problem report is being made.
-pub fn page(number: usize, s: &Settings, update: &UpdateCard, reporting: bool) -> Vec<Block> {
+/// What a page shows with these settings.
+pub fn page(number: usize, s: &Settings, facts: &Facts) -> Vec<Block> {
     match number {
-        0 => appearance(s),
+        0 => appearance(s, facts.own_accent),
         1 => dock(s),
         2 => apps(s),
         3 => widgets(s),
         4 => shortcuts(s),
-        5 => general(s, update),
-        _ => advanced(s, reporting),
+        5 => general(s, &facts.update),
+        _ => advanced(s, facts.reporting),
     }
 }
 
-fn appearance(s: &Settings) -> Vec<Block> {
+fn appearance(s: &Settings, own: bool) -> Vec<Block> {
     use Control::*;
-    let styles = &[
-        ("liquidGlass", "리퀴드 글래스 (유리처럼 비쳐요)"),
-        ("frosted", "프로스트 (뿌옇게 흐려요)"),
-        ("clear", "클리어 (그대로 비쳐요)"),
-        ("midnight", "미드나이트 (어두운 남색)"),
-        ("black", "블랙 (불투명)"),
-        ("white", "화이트 (불투명)"),
-    ];
-    let themes = &[
-        ("system", "Windows 설정 따르기"),
-        ("light", "밝게"),
-        ("dark", "어둡게"),
-    ];
-    vec![
+    let themes = &[("system", "자동"), ("light", "밝게"), ("dark", "어둡게")];
+    let accent = s.accent.as_deref().and_then(look::parse_colour);
+    let known = |a: &&str| look::parse_colour(a) == accent;
+    let place = match ACCENTS.iter().position(known) {
+        _ if own => ACCENTS.len() + 1,
+        Some(place) => place + 1,
+        None if accent.is_none() => 0,
+        None => ACCENTS.len() + 1,
+    };
+    let always = |control| Knob { control, on: true };
+    let mut page = vec![
+        Block::Preview,
+        Block::Section("유리 스타일"),
+        card("유리 스타일", "", Styles(s.style.clone())),
+        Block::Section("색"),
         card(
-            "유리 스타일",
-            "도크가 어떻게 비쳐 보일지 골라요.",
-            Choice("appearance.style", s.style.clone(), styles),
-        ),
-        card(
-            "밝게 / 어둡게",
-            "도크의 글자와 아이콘 색이에요.",
+            "밝기",
+            "도크와 메뉴, 설정창에 같이 적용돼요.",
             Choice("appearance.theme", s.theme.clone(), themes),
         ),
         card(
             "포인트 색",
-            "지금 쓰는 앱 표시 같은 곳에 쓰는 색이에요. 비워 두면 Windows 색을 따라가요. 예: #3B82F6",
-            Colour,
+            "첫 번째는 Windows 색, 마지막은 직접 고르기예요.",
+            Accents(place),
         ),
+    ];
+    if place > ACCENTS.len() {
+        let now = accent.unwrap_or_else(look::windows_accent);
+        let knobs = [
+            Strip(self::Strip::Hue, now),
+            Strip(self::Strip::Light, now),
+            Hex(now),
+        ];
+        page.push(card_of(
+            "직접 고르기",
+            "색과 밝기를 끌어서 골라요. 색 번호를 써도 돼요.",
+            knobs.map(always).into(),
+        ));
+    }
+    let grows = Number {
+        path: "appearance.magnification.maxScale",
+        value: s.magnified,
+        range: SCALES,
+        step: 0.1,
+    };
+    let grows = Knob {
+        control: grows,
+        on: s.magnify,
+    };
+    page.extend([
+        Block::Section("움직임"),
         card(
             "움직임 효과",
             "앱을 열 때 아이콘이 통통 튀고, 도크가 부드럽게 움직여요.",
             Switch("appearance.animations", s.animations),
         ),
-        card(
+        card_of(
             "아이콘 확대",
-            "마우스를 올리면 그 아이콘과 옆 아이콘이 커져요.",
-            Switch("appearance.magnification.enabled", s.magnify),
+            "마우스를 올린 아이콘과 그 옆이 커져요.",
+            vec![
+                grows,
+                always(Switch("appearance.magnification.enabled", s.magnify)),
+            ],
         ),
-        card_if(
-            s.magnify,
-            "확대 정도",
-            "얼마나 크게 키울지 정해요. 아이콘 확대를 켜야 쓸 수 있어요.",
-            Number {
-                path: "appearance.magnification.maxScale",
-                value: s.magnified,
-                range: SCALES,
-                step: 0.1,
-            },
-        ),
-    ]
+    ]);
+    page
 }
 
 fn dock(s: &Settings) -> Vec<Block> {
@@ -179,7 +281,7 @@ fn dock(s: &Settings) -> Vec<Block> {
         ("left", "왼쪽"),
         ("right", "오른쪽"),
     ];
-    let shapes = &[("pill", "떠 있는 알약"), ("bar", "꽉 찬 막대")];
+    let shapes = &[("pill", "알약"), ("bar", "막대")];
     let sizes = &[("S", "작게"), ("M", "보통"), ("L", "크게")];
     let edge: Edge = s.metrics.edge;
     let bar = s.metrics.bar;
@@ -282,10 +384,7 @@ fn dock(s: &Settings) -> Vec<Block> {
 
 fn apps(s: &Settings) -> Vec<Block> {
     use Control::*;
-    let clicks = &[
-        ("preview", "창 미리보기 보여 주기"),
-        ("cycle", "다음 창으로 바로 넘어가기"),
-    ];
+    let clicks = &[("preview", "미리보기"), ("cycle", "다음 창으로")];
     let colours = &[
         ("accent", "포인트 색"),
         ("foreground", "글자 색"),
@@ -300,7 +399,7 @@ fn apps(s: &Settings) -> Vec<Block> {
         ),
         card(
             "창이 여러 개인 앱을 누르면",
-            "예: 브라우저 창이 3개 열려 있을 때",
+            "창 미리보기를 보여 주거나, 다음 창으로 바로 넘어가요.",
             Choice("apps.multiWindowClick", click.into(), clicks),
         ),
         card(
@@ -335,7 +434,16 @@ fn widgets(s: &Settings) -> Vec<Block> {
         };
         let text = format!("{}{missing}", widget.description());
         let on = s.tiles.iter().any(|t| t.kind == widget.kind());
-        card_if(there, widget.name(), text, Control::Widget(widget, on))
+        let knob = Knob {
+            control: Control::Widget(widget, on),
+            on: there,
+        };
+        Block::Card(Card {
+            glyph: Some(widget.glyph()),
+            title: widget.name(),
+            text,
+            knobs: vec![knob],
+        })
     };
     let mut page: Vec<Block> = Widget::ALL.into_iter().map(of).collect();
     page.push(Block::Note(
@@ -347,7 +455,7 @@ fn widgets(s: &Settings) -> Vec<Block> {
 fn shortcuts(s: &Settings) -> Vec<Block> {
     use Control::*;
     let keys = &s.shortcuts;
-    let orders = &[("dock", "도크 순서대로"), ("native", "Windows에 맡기기")];
+    let orders = &[("dock", "도크 순서"), ("native", "Windows 방식")];
     vec![
         card(
             "Win+숫자로 앱 열기",
@@ -453,30 +561,28 @@ fn advanced(s: &Settings, reporting: bool) -> Vec<Block> {
     ]
 }
 
-/// What is typed as the accent colour: none when it is no colour, null when it is empty.
-pub fn colour(typed: &str) -> Option<Value> {
+/// What is typed as the accent colour, once it is one.
+pub fn colour(typed: &str) -> Option<String> {
     let typed = typed.trim();
-    if typed.is_empty() {
-        return Some(Value::Null);
-    }
     let digits = typed.strip_prefix('#').unwrap_or(typed);
     let ok = digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit());
-    ok.then(|| format!("#{digits}").into())
+    ok.then(|| format!("#{digits}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::json::Value;
     use crate::settings::parse;
 
     fn controls(s: &Settings) -> Vec<Control> {
         let pages = 0..PAGES.len();
-        let blocks = pages.flat_map(|n| page(n, s, &UpdateCard::default(), false));
-        let control = |block| match block {
-            Block::Card(card) => Some(card.control),
-            _ => None,
+        let blocks = pages.flat_map(|n| page(n, s, &Facts::default()));
+        let knobs = |block| match block {
+            Block::Card(card) => card.knobs,
+            _ => Vec::new(),
         };
-        blocks.filter_map(control).collect()
+        blocks.flat_map(knobs).map(|k| k.control).collect()
     }
 
     /// A path with a typing mistake would change nothing that the dock reads.
@@ -490,6 +596,11 @@ mod tests {
                     let other = all.iter().find(|(v, _)| *v != now).unwrap();
                     (path, other.0.into())
                 }
+                Control::Styles(now) => {
+                    let other = STYLES.iter().find(|(v, _)| *v != now).unwrap();
+                    (STYLE_PATH, other.0.into())
+                }
+                Control::Accents(0) => (ACCENT_PATH, ACCENTS[2].into()),
                 Control::Number { path, value, .. } => (path, (value + 1.0).into()),
                 _ => continue,
             };
@@ -498,7 +609,8 @@ mod tests {
             all.set(path, value.clone());
             let shown = match &controls(&parse(&all.pretty()))[i] {
                 Control::Switch(_, on) => Value::from(*on),
-                Control::Choice(_, now, _) => now.as_str().into(),
+                Control::Choice(_, now, _) | Control::Styles(now) => now.as_str().into(),
+                Control::Accents(place) => ACCENTS[place - 1].into(),
                 Control::Number { value, .. } => (*value).into(),
                 other => panic!("{path} became {other:?}"),
             };
@@ -510,12 +622,12 @@ mod tests {
     fn cards_wait_for_the_setting_they_belong_to() {
         let on = |json: &str, title: &str| {
             let s = parse(json);
-            let mut blocks = (0..2).flat_map(|n| page(n, &s, &UpdateCard::default(), false));
-            blocks.any(|b| matches!(b, Block::Card(c) if c.title == title && c.on))
+            let mut blocks = (0..2).flat_map(|n| page(n, &s, &Facts::default()));
+            blocks.any(|b| matches!(b, Block::Card(c) if c.title == title && c.knobs[0].on))
         };
-        assert!(!on("{}", "확대 정도"));
+        assert!(!on("{}", "아이콘 확대"));
         let grows = r#"{ "appearance": { "magnification": { "enabled": true } } }"#;
-        assert!(on(grows, "확대 정도"));
+        assert!(on(grows, "아이콘 확대"));
         assert!(on("{}", "창이 도크를 가리지 않게 하기"));
         let hides = r#"{ "autoHide": { "enabled": true } }"#;
         assert!(!on(hides, "창이 도크를 가리지 않게 하기"));
@@ -523,9 +635,23 @@ mod tests {
     }
 
     #[test]
+    fn strips_change_one_side_of_a_colour() {
+        let blue = look::rgb(0x2F, 0x80, 0xF0);
+        for strip in [Strip::Hue, Strip::Light] {
+            let same = strip.at(blue, strip.share(blue));
+            assert_eq!(look::hex(same), look::hex(blue), "{strip:?}");
+            assert_ne!(strip.at(blue, 0.3), blue);
+        }
+        // A grey takes on a colour, and the ends keep theirs.
+        let grey = look::rgb(0x80, 0x80, 0x80);
+        assert!(look::hsl(Strip::Hue.at(grey, 0.5))[1] > 0.5);
+        assert!(look::hsl(Strip::Light.at(blue, 1.0))[1] > 0.5);
+    }
+
+    #[test]
     fn a_colour_needs_six_digits() {
         assert_eq!(colour(" 3b82F6 "), Some("#3b82F6".into()));
-        assert_eq!(colour(""), Some(Value::Null));
+        assert_eq!(colour(""), None);
         assert_eq!((colour("#12345"), colour("blue!!")), (None, None));
     }
 }

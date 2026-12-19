@@ -1,6 +1,7 @@
 //! What opens from the dock's icons: the windows of an app, the apps of a group, the files of a folder.
 
 use super::Action;
+use super::menus::MenuSheet;
 use super::updates::UpdateSheet;
 use super::widget_sheets::{AiSheet, MediaSheet, VolumeSheet};
 use crate::dock::UPDATE_KEY;
@@ -110,8 +111,8 @@ impl Sheet for Preview {
         Ok(self.places().1)
     }
 
-    /// The plain acrylic, as the live pictures lie behind everything drawn here.
-    fn tinted(&self) -> bool {
+    /// The live pictures lie behind everything drawn here.
+    fn glass(&self) -> bool {
         false
     }
 
@@ -154,6 +155,10 @@ impl Sheet for Preview {
         Ok(())
     }
 }
+
+/// A card shows so much around the cells on it.
+const CARD_RIM: f32 = 4.0;
+const CELL_RADIUS: f32 = 11.0;
 
 // ---- an icon over its name ------------------------------------------------------------------------------
 
@@ -213,7 +218,7 @@ const GROUP_CELL: Cell = Cell {
     h: 122.0,
     font: 13.0,
 };
-const GROUP_MARGIN: (f32, f32) = (14.0, 12.0);
+const GROUP_MARGIN: (f32, f32) = (16.0, 12.0);
 const GROUP_HEADER: f32 = 30.0;
 const GROUP_HEADER_GAP: f32 = 10.0;
 const GROUP_TITLE: f32 = 20.0;
@@ -419,7 +424,7 @@ impl Group {
         .tip(&child.name);
         let held = self.lifted.as_ref().is_some_and(|l| l.id == child.id);
         if ui.touch(area, touch) || held {
-            ui.page.fill(area, 8.0, ui.hover())?;
+            ui.page.fill(area, CELL_RADIUS, ui.hover())?;
         }
         let bar = child.running.then_some(child.active);
         let (images, picture) = (&self.images, &child.picture);
@@ -474,6 +479,7 @@ impl Sheet for Group {
         let touch = Touch::click(Action::GroupMenu(self.key.clone())).tip("묶음 메뉴");
         ui.icon_button(more, MORE, touch)?;
 
+        ui.card(grid.inset(-CARD_RIM))?;
         ui.scrolled(grid, self.rows() as f32 * GROUP_CELL.h, || {
             let held = |i: &usize| {
                 let lifted = self.lifted.as_ref();
@@ -505,11 +511,11 @@ const STACK_CELL: Cell = Cell {
     h: 104.0,
     font: 11.5,
 };
-const STACK_MARGIN: (f32, f32) = (12.0, 10.0);
+const STACK_MARGIN: (f32, f32) = (16.0, 12.0);
 const STACK_HEADER: f32 = 24.0;
 const STACK_HEADER_GAP: f32 = 8.0;
 const STACK_FOOTER: f32 = 11.5;
-const STACK_FOOTER_HIGH: f32 = 24.0;
+const STACK_FOOTER_HIGH: f32 = 28.0;
 
 pub struct Stack {
     pub key: String,
@@ -595,14 +601,14 @@ impl Sheet for Stack {
             y + STACK_HEADER / 2.0,
         );
         let open = Touch::click(Action::OpenFile(self.folder.clone()));
-        let left = ui.link(right, middle, "탐색기에서 열기", false, Some(open))?;
+        let left = ui.link(right, middle, "탐색기에서 열기", open)?;
         let (label, next) = if self.by_name {
             ("이름순 ▾", "date")
         } else {
             ("최신순 ▾", "name")
         };
         let sort = Touch::click(Action::Sort(self.key.clone(), next));
-        let left = ui.link(left - LINK_GAP, middle, label, false, Some(sort))?;
+        let left = ui.link(left - LINK_GAP, middle, label, sort)?;
         let title = Area::new(x + 4.0, y, left - LINK_GAP - x - 4.0, STACK_HEADER);
         ui.label(&self.name, bold(15.0), title, ui.look.text)?;
 
@@ -612,6 +618,9 @@ impl Sheet for Stack {
             STACK_COLUMNS as f32 * STACK_CELL.w,
             self.rows().min(VISIBLE_ROWS) as f32 * STACK_CELL.h,
         );
+        if !self.entries.is_empty() {
+            ui.card(grid.inset(-CARD_RIM))?;
+        }
         ui.scrolled(grid, self.rows() as f32 * STACK_CELL.h, || {
             for (i, entry) in self.entries.iter().enumerate() {
                 let (column, row) = (i % STACK_COLUMNS, i / STACK_COLUMNS);
@@ -633,7 +642,7 @@ impl Sheet for Stack {
                     area,
                     touch.tip(format!("{}\n수정한 날짜: {modified}", entry.name)),
                 ) {
-                    ui.page.fill(area, 8.0, ui.hover())?;
+                    ui.page.fill(area, CELL_RADIUS, ui.hover())?;
                 }
                 let picture = Picture::Single(vec![Source::Thumbnail(path())]);
                 let (images, name) = (&self.images, &entry.name);
@@ -641,7 +650,7 @@ impl Sheet for Stack {
             }
             Ok(())
         })?;
-        let footer = Area::new(x + 4.0, grid.bottom() + 8.0, grid.w - 8.0, 16.0);
+        let footer = Area::new(x + 4.0, grid.bottom() + 12.0, grid.w - 8.0, 16.0);
         ui.label(&self.footer, plain(STACK_FOOTER), footer, ui.ink(0xA6))?;
         Ok(())
     }
@@ -652,10 +661,10 @@ impl Sheet for Stack {
 const TRAY_COLUMNS: usize = 6;
 const TRAY_CELL: f32 = 40.0;
 pub const TRAY_ICON: f32 = 20.0;
-const TRAY_MARGIN: f32 = 10.0;
+const TRAY_MARGIN: f32 = 16.0;
 /// Around the texts.
 const TRAY_INDENT: f32 = 4.0;
-const TRAY_GAP: f32 = 8.0;
+const TRAY_GAP: f32 = 12.0;
 const TRAY_FOOTER: &str = "시스템 아이콘(네트워크·소리·배터리)은 빠른 설정 타일에 있습니다.";
 const TRAY_EMPTY: &str = "표시할 아이콘이 없습니다.";
 
@@ -713,6 +722,8 @@ impl Sheet for TrayGrid {
     }
 
     fn paint(&self, ui: &Ui) -> Result<()> {
+        let grid = Area::new(TRAY_MARGIN, TRAY_MARGIN, Self::width(), self.rows());
+        ui.card(grid.inset(-CARD_RIM))?;
         for (i, cell) in self.cells.iter().enumerate() {
             let (column, row) = (i % TRAY_COLUMNS, i / TRAY_COLUMNS);
             let x = TRAY_MARGIN + column as f32 * TRAY_CELL;
@@ -725,7 +736,7 @@ impl Sheet for TrayGrid {
                 ..Default::default()
             };
             if ui.touch(area, touch) {
-                ui.page.fill(area, 6.0, ui.hover())?;
+                ui.page.fill(area, CELL_RADIUS, ui.hover())?;
             }
             if let Some(image) = &cell.image {
                 ui.page
@@ -745,6 +756,7 @@ impl Sheet for TrayGrid {
 // ---- which of them is open ------------------------------------------------------------------------------
 
 pub enum Open {
+    Menu(MenuSheet),
     Preview(String, Preview),
     Group(Group),
     Stack(Stack),
@@ -758,6 +770,7 @@ pub enum Open {
 impl Open {
     pub fn sheet(&self) -> &dyn Sheet {
         match self {
+            Self::Menu(sheet) => sheet,
             Self::Preview(_, sheet) => sheet,
             Self::Group(sheet) => sheet,
             Self::Stack(sheet) => sheet,
@@ -769,9 +782,10 @@ impl Open {
         }
     }
 
-    /// The app or tile on the dock it belongs to.
+    /// The app or tile on the dock it belongs to. A click there opens what it opens even over its menu.
     pub fn key(&self) -> &str {
         match self {
+            Self::Menu(_) => "",
             Self::Preview(key, _) => key,
             Self::Group(sheet) => &sheet.key,
             Self::Stack(sheet) => &sheet.key,

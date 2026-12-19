@@ -1,5 +1,6 @@
 //! Opening, following and closing what opens from the dock's icons.
 
+use super::menus::MenuSheet;
 use super::sheets::{
     Child, Group, Open, Preview, STACK_MOST, Stack, TRAY_ICON, TrayCell, TrayGrid,
 };
@@ -33,12 +34,38 @@ type Files = std::io::Result<(Vec<folder::Entry>, usize)>;
 /// The open flyout. Pictures of other windows go before the window that shows them.
 pub(super) struct Shown {
     pub open: Open,
+    /// A menu over it, whose window goes before its own.
+    pub menu: Option<Over>,
     name: Option<NameBox>,
     tip: Option<Label>,
     flyout: Flyout,
     /// The files of the shown folder.
     files: Option<Reading>,
     glides: bool,
+}
+
+pub(super) struct Over {
+    pub sheet: MenuSheet,
+    flyout: Flyout,
+}
+
+impl Shown {
+    /// The open menu and its window.
+    pub fn menu(&mut self) -> Option<(&MenuSheet, &mut Flyout)> {
+        match (&mut self.menu, &self.open) {
+            (Some(over), _) => Some((&over.sheet, &mut over.flyout)),
+            (None, Open::Menu(sheet)) => Some((sheet, &mut self.flyout)),
+            _ => None,
+        }
+    }
+
+    fn draw(&mut self) -> Result<()> {
+        self.flyout.draw(self.open.sheet())?;
+        match &mut self.menu {
+            Some(over) => over.flyout.draw(&over.sheet),
+            None => Ok(()),
+        }
+    }
 }
 
 pub(super) struct Reading {
@@ -150,6 +177,7 @@ impl App {
             screen: self.dock.screen.whole,
             scale: self.dock.screen.scale,
             edge: self.dock.metrics.edge,
+            animate: self.dock.animations,
         }
     }
 
@@ -286,11 +314,12 @@ impl App {
         make: impl FnOnce(&Self, &Flyout) -> (Open, Option<Reading>),
     ) -> Result<()> {
         self.close_flyout()?;
-        let flyout = self.dock.flyout(self.place(anchor))?;
+        let flyout = self.dock.flyout(self.place(anchor), None)?;
         let (open, files) = make(self, &flyout);
         self.dock.set_unfolded()?;
         let shown = self.shown.insert(Shown {
             open,
+            menu: None,
             name: None,
             tip: None,
             flyout,
@@ -327,8 +356,13 @@ impl App {
     pub fn sheet_picture(&mut self, name: &str) -> Result<(i32, i32, Vec<u32>)> {
         let app = self.items.iter().position(|i| i.name == name);
         let at = app.map_or(self.dock.pill(), |app| self.app_at(app));
-        let mut flyout = self.dock.flyout(self.place(at))?;
+        let mut flyout = self.dock.flyout(self.place(at), None)?;
         let open = match (name, app) {
+            (_, None) if name.starts_with("menu") => {
+                let what = name["menu".len()..].trim_start_matches(':');
+                let menu = self.sample_menu(what).map(Open::Menu);
+                menu.ok_or_else(|| Error::new(E_INVALIDARG, format!("no menu {what}")))?
+            }
             ("tray", None) => Open::Tray(TrayGrid::sample(self.dock.screen.scale)?),
             (_, Some(app)) => self.sheet(app, &flyout).0,
             _ => self
@@ -349,7 +383,7 @@ impl App {
 
     pub(super) fn redraw(&mut self) -> Result<()> {
         match &mut self.shown {
-            Some(shown) => shown.flyout.draw(shown.open.sheet()),
+            Some(shown) => shown.draw(),
             None => Ok(()),
         }
     }
@@ -369,12 +403,26 @@ impl App {
 
     /// The open windows or the settings changed.
     pub(super) fn follow_flyout(&mut self) -> Result<()> {
+        self.follow_sheet()?;
+        let menu = self.shown.as_mut().and_then(Shown::menu);
+        match menu.map(|(sheet, _)| (sheet.of.clone(), sheet.page)) {
+            Some((of, page)) => self.renew_menu(&of, page),
+            None => Ok(()),
+        }
+    }
+
+    fn follow_sheet(&mut self) -> Result<()> {
         let Some(shown) = &self.shown else {
             return Ok(());
         };
         if matches!(
             shown.open,
-            Open::Tray(_) | Open::Volume(_) | Open::Media(_) | Open::Ai(_) | Open::Update(_)
+            Open::Menu(_)
+                | Open::Tray(_)
+                | Open::Volume(_)
+                | Open::Media(_)
+                | Open::Ai(_)
+                | Open::Update(_)
         ) {
             return Ok(());
         }
@@ -451,6 +499,23 @@ impl App {
         let Some(shown) = &mut self.shown else {
             return Ok(());
         };
+        if let Some(over) = shown.menu.as_mut().filter(|o| o.flyout.hwnd() == hwnd) {
+            if id == WM_ACTIVATE {
+                let front = front();
+                if w as u16 as u32 == WA_INACTIVE && front != hwnd {
+                    shown.menu = None;
+                    if front != shown.flyout.hwnd() {
+                        self.close_flyout()?;
+                    }
+                }
+                return Ok(());
+            }
+            return match over.flyout.on(id, w, l) {
+                Said::Redraw => over.flyout.draw(&over.sheet),
+                Said::Act(action) => self.chosen(action),
+                _ => Ok(()),
+            };
+        }
         let boxed = shown.name.as_ref().map(|n| n.frame);
         // One that has closed meanwhile.
         if hwnd != shown.flyout.hwnd() && Some(hwnd) != boxed {
@@ -470,7 +535,9 @@ impl App {
                 self.named(true)?;
             }
             let ours = self.shown.as_ref().is_some_and(|s| {
-                s.flyout.hwnd() == front || s.name.as_ref().is_some_and(|n| n.frame == front)
+                s.flyout.hwnd() == front
+                    || s.name.as_ref().is_some_and(|n| n.frame == front)
+                    || s.menu.as_ref().is_some_and(|m| m.flyout.hwnd() == front)
             });
             if !ours {
                 self.close_flyout()?;
@@ -504,6 +571,7 @@ impl App {
         match said {
             Said::Nothing => Ok(()),
             Said::Redraw => self.redraw(),
+            Said::Act(action) if matches!(shown.open, Open::Menu(_)) => self.chosen(action),
             Said::Act(action) => self.act(action),
             Said::Slide(slider, value, done) => self.slide(slider, value, done),
             Said::Wheel(slider, turns) => self.wheel(slider, turns),
@@ -616,7 +684,7 @@ impl App {
         Ok(())
     }
 
-    fn child(&self, group: &str, child: &str) -> Option<(&Item, Pin)> {
+    pub(super) fn child(&self, group: &str, child: &str) -> Option<(&Item, Pin)> {
         let item = self.find(group)?;
         let children = &item.pin.as_ref()?.children;
         Some((item, children.iter().find(|c| c.id == child)?.clone()))
@@ -661,7 +729,8 @@ impl App {
         }
     }
 
-    pub(super) fn flyout_menu(&mut self, entries: Vec<Entry<Action>>) -> Result<()> {
+    /// A menu over the open flyout, below what was clicked, whatever the dock's edge.
+    pub(super) fn flyout_menu(&mut self, of: Of) -> Result<()> {
         let Some(shown) = &mut self.shown else {
             return Ok(());
         };
@@ -669,65 +738,26 @@ impl App {
             tip.hide();
         }
         stop_timer(self.host, TIP);
-        // Below what was clicked, whatever the dock's edge.
-        let anchor = match shown.flyout.spot() {
-            Some(spot) => Anchor::Tile(spot, Edge::Top),
-            None => Anchor::Pointer(Edge::Top),
+        let (owner, spot) = (shown.flyout.hwnd(), shown.flyout.spot());
+        let anchor = match spot {
+            Some(spot) => spot,
+            None => menus::pointer()?,
         };
-        let owner = shown.flyout.hwnd();
-        match menu::show(owner, entries, anchor, self.dock.look.dark)? {
-            Some(action) => self.act(action),
-            None => Ok(()),
-        }
-    }
-
-    pub(super) fn child_menu(&self, group: &str, child: &str) -> Vec<Entry<Action>> {
-        let Some((item, pin)) = self.child(group, child) else {
-            return Vec::new();
+        let Some(sheet) = self.menu(&of, None) else {
+            return Ok(());
         };
-        let windows = item.windows_of(&pin);
-        let ids = || (group.to_string(), child.to_string());
-        let launch = |label: &str, elevated| {
-            let (group, child) = ids();
-            let action = Action::LaunchChild {
-                group,
-                child,
-                elevated,
-            };
-            Entry::new(label, action)
+        let place = Place {
+            pill: anchor,
+            edge: Edge::Top,
+            ..self.place(anchor)
         };
-        let mut menu = Vec::new();
-        for w in &windows {
-            let title = if w.title.trim().is_empty() {
-                pin.label()
-            } else {
-                &w.title
-            };
-            menu.push(Entry::new(title, Action::Show(w.handle)));
+        let flyout = self.dock.flyout(place, Some(owner))?;
+        if let Some(shown) = &mut self.shown {
+            let over = shown.menu.insert(Over { sheet, flyout });
+            over.flyout.draw(&over.sheet)?;
+            self.activator.activate(over.flyout.hwnd().0 as isize);
         }
-        if !windows.is_empty() {
-            menu.push(Entry::Line);
-        }
-        let first = if windows.is_empty() {
-            "열기"
-        } else {
-            "새 창"
-        };
-        menu.push(launch(first, false));
-        menu.push(launch("관리자 권한으로 실행", true));
-        let (g, c) = ids();
-        menu.push(Entry::new("묶음에서 빼기", Action::TakeOut(g, c)));
-        if !windows.is_empty() {
-            let label = if windows.len() > 1 {
-                "모든 창 닫기"
-            } else {
-                "창 닫기"
-            };
-            let (g, c) = ids();
-            menu.push(Entry::Line);
-            menu.push(Entry::new(label, Action::CloseChild(g, c)));
-        }
-        menu
+        Ok(())
     }
 
     /// Hands a file to whatever the user drags it to; that program decides whether to copy, move or link it.

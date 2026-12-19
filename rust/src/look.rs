@@ -45,18 +45,15 @@ pub struct Look {
     /// Below the app in front.
     pub active: Color,
     pub dark: bool,
+    /// Windows lets surfaces be seen through.
+    pub clear: bool,
 }
 
 impl Look {
     pub fn new(settings: &Settings) -> Self {
-        let dark = match settings.theme.as_str() {
-            "light" => false,
-            "dark" => true,
-            // The taskbar follows the system's theme, not the apps'.
-            _ => personalize("SystemUsesLightTheme") == Some(0),
-        };
-        let glass = personalize("EnableTransparency") != Some(0);
-        Self::resolve(settings, dark, glass, windows_accent)
+        // The taskbar follows the system's theme, not the apps'.
+        let dark = is_dark(settings, "SystemUsesLightTheme");
+        Self::resolve(settings, dark, transparency(), windows_accent)
     }
 
     fn resolve(
@@ -89,6 +86,7 @@ impl Look {
             accent,
             active: accent,
             dark: true,
+            clear: glass,
         };
         let mut look = match style {
             "liquidGlass" => Self {
@@ -149,6 +147,75 @@ impl Look {
     }
 }
 
+/// The settings' own choice, or else that of Windows under this name.
+pub fn is_dark(settings: &Settings, windows: &str) -> bool {
+    match settings.theme.as_str() {
+        "light" => false,
+        "dark" => true,
+        _ => personalize(windows) == Some(0),
+    }
+}
+
+/// The switch for transparency effects.
+pub fn transparency() -> bool {
+    personalize("EnableTransparency") != Some(0)
+}
+
+/// Part of the way from one colour to another.
+pub fn mix(from: Color, to: Color, share: f32) -> Color {
+    let part = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * share).round() as u8;
+    argb(
+        part(from.A, to.A),
+        part(from.R, to.R),
+        part(from.G, to.G),
+        part(from.B, to.B),
+    )
+}
+
+/// The light end of a button in this colour, which is the dark end.
+pub fn lit(colour: Color) -> Color {
+    mix(colour, fade(WHITE, colour.A), 0.22)
+}
+
+/// A colour's hue, saturation and lightness, each from 0 to 1.
+pub fn hsl(c: Color) -> [f32; 3] {
+    let [r, g, b] = [c.R, c.G, c.B].map(|v| v as f32 / 255.0);
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    let (light, span) = ((most + least) / 2.0, most - least);
+    if span == 0.0 {
+        return [0.0, 0.0, light];
+    }
+    let sixth = if most == r {
+        ((g - b) / span).rem_euclid(6.0)
+    } else if most == g {
+        (b - r) / span + 2.0
+    } else {
+        (r - g) / span + 4.0
+    };
+    [sixth / 6.0, span / (1.0 - (2.0 * light - 1.0).abs()), light]
+}
+
+pub fn from_hsl([hue, saturation, light]: [f32; 3]) -> Color {
+    let reach = saturation * light.min(1.0 - light);
+    let part = |n: f32| {
+        let k = (n + hue * 12.0) % 12.0;
+        let v = light - reach * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0);
+        (v * 255.0).round() as u8
+    };
+    rgb(part(0.0), part(8.0), part(4.0))
+}
+
+pub fn hex(c: Color) -> String {
+    format!("#{:02X}{:02X}{:02X}", c.R, c.G, c.B)
+}
+
+/// What can be read on this colour.
+pub fn ink_on(colour: Color) -> Color {
+    const BRIGHT: f32 = 170.0;
+    let light = 0.299 * colour.R as f32 + 0.587 * colour.G as f32 + 0.114 * colour.B as f32;
+    if light > BRIGHT { INK } else { WHITE }
+}
+
 /// A switch on the colours page of Windows' settings.
 pub fn personalize(name: &str) -> Option<u32> {
     let (mut value, mut size) = (0u32, 4u32);
@@ -166,7 +233,7 @@ pub fn personalize(name: &str) -> Option<u32> {
     (found == ERROR_SUCCESS).then_some(value)
 }
 
-fn windows_accent() -> Color {
+pub fn windows_accent() -> Color {
     windows_colour(UIColorType::Accent)
 }
 
@@ -202,6 +269,29 @@ mod tests {
         assert_eq!(parse_colour("#800078D4"), Some(fade(WINDOWS_BLUE, 0x80)));
         assert_eq!(parse_colour("blue"), None);
         assert_eq!(parse_colour("#12345"), None);
+    }
+
+    #[test]
+    fn colours_go_by_hue_and_back() {
+        for colour in [
+            WINDOWS_BLUE,
+            rgb(0xEC, 0x48, 0x99),
+            rgb(9, 200, 30),
+            INK,
+            WHITE,
+        ] {
+            assert_eq!(from_hsl(hsl(colour)), colour);
+            assert_eq!(parse_colour(&hex(colour)), Some(colour));
+        }
+        assert_eq!(hsl(rgb(255, 0, 0)), [0.0, 1.0, 0.5]);
+    }
+
+    #[test]
+    fn writing_stands_out_from_what_is_below() {
+        assert_eq!(ink_on(WINDOWS_BLUE), WHITE);
+        assert_eq!(ink_on(rgb(0xFF, 0xD0, 0x40)), INK);
+        assert_eq!(mix(INK, WHITE, 0.0), INK);
+        assert_eq!(mix(INK, WHITE, 1.0), WHITE);
     }
 
     #[test]

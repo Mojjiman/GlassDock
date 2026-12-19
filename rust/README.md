@@ -21,10 +21,11 @@ How it works:
 - The app list follows the shell's window messages and, for windows on other virtual desktops, cloak events. Nothing is polled.
 - The rules are the C# dock's: `AppIdentity`, `PackagedApps`, `AppsModel`, `StackIcon`, `LensRenderer`, `DockMetrics`. Unit tests cover the parts that need no screen.
 - The picture's window lets clicks through; a second, invisible window over the pill takes them, so the room for magnified icons blocks nothing.
-- Flyouts (`src/flyout.rs`) are one picture each on Windows' acrylic. A `Sheet` draws it and says what each part does.
+- Flyouts (`src/flyout.rs`) are one picture each on glass (`src/popup.rs`): the blurred backdrop, a tint and a shadow. A `Sheet` draws it and says what each part does. Only previews lie on Windows' plain acrylic, as live window pictures would be behind the glass.
+- Menus (`src/app/menus.rs`) are sheets like the others, so nothing is Windows' own menu. Switching something leaves one open; pages such as the widgets open inside it. A menu over a flyout is a second window that it owns.
 - Programs give their tray icons and badges to a window of the dock that poses as the taskbar (`src/tray.rs`), which passes everything on to Explorer.
 - What widgets show is read on threads (`src/sampler.rs`) that run only while the widget is on the dock, and rest while it cannot be seen. `src/widgets.rs` draws them, `src/app/widgets.rs` says what clicks do.
-- The settings window (`src/settings_window.rs`) has a thread of its own and talks to the dock by messages, so neither waits for the other. `src/pages.rs` says what is in it.
+- The settings window (`src/settings_window.rs`) has a thread of its own and talks to the dock by messages, so neither waits for the other. `src/pages.rs` says what is in it, `src/board.rs` draws it, and `src/preview.rs` shows the dock's glass on the wallpaper. Its glass is Windows' acrylic behind a frame that reaches over the whole window, so the buttons at its top are Windows' own.
 - `build.rs` writes the icon, the manifest and the version into an object file itself, as the toolchain has no resource compiler.
 - Zips are read and written by Windows' own `tar.exe`. Only a build made with `GLASSDOCK_PUBLISHED` set installs updates and starts with Windows.
 - A panic counts as one more failure and the dock goes on (`src/crash.rs`); on other threads it gives the taskbar back and ends the program, and the watchdog starts it again.

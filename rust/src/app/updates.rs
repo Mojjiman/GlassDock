@@ -2,9 +2,9 @@
 
 use super::sheets::Open;
 use super::*;
-use crate::flyout::{LINK_GAP, MUTED, Sheet, Touch, Ui};
+use crate::flyout::{MUTED, PILL, Sheet, Touch, Ui};
 use crate::pages::UpdateCard;
-use crate::paint::{Area, Painter, Text, Wrap, bold, plain};
+use crate::paint::{Area, Painter, Text, Wrap, plain};
 use crate::settings_window::{Ask, News, SettingsWindow};
 use crate::update::{self, PUBLISHED, Release, Version};
 use crate::window::{SETTINGS_ASKED, UPDATE_NEWS};
@@ -91,77 +91,92 @@ impl Updates {
             busy: self.stage != Stage::Idle,
         }
     }
-
-    fn sheet(&self, release: &Release) -> UpdateSheet {
-        let now = Version::current();
-        let text = match self.stage {
-            Stage::Loading(percent) => format!("받는 중… {percent}%"),
-            _ if self.failed => "업데이트하지 못했어요. 잠시 뒤 다시 해 보거나, 변경 내용 페이지에서 zip을 받아 주세요.".into(),
-            _ => format!("새 버전이 나왔어요. 지금은 {now}이에요. 업데이트하면 도크가 잠깐 꺼졌다 다시 켜져요."),
-        };
-        UpdateSheet {
-            title: format!("GlassDock {} 업데이트", release.version),
-            text,
-            busy: matches!(self.stage, Stage::Loading(_)),
-        }
-    }
 }
 
 // ---- what opens from the update button ------------------------------------------------------------------
 
-const WIDTH: f32 = 320.0;
-/// Left, top, right, bottom.
-const MARGIN: (f32, f32, f32, f32) = (16.0, 14.0, 12.0, 12.0);
-const TITLE_GAP: f32 = 4.0;
-const LINKS_GAP: f32 = 12.0;
-const LINKS: f32 = 24.0;
+const WIDTH: f32 = 316.0;
+const MARGIN: f32 = 16.0;
+const INNER: f32 = WIDTH - 2.0 * MARGIN;
+const ICON: f32 = 44.0;
+const ICON_GAP: f32 = 11.0;
+const TEXT_ABOVE: f32 = 11.0;
+const BUTTONS_ABOVE: f32 = 14.0;
+const BUTTON_GAP: f32 = 8.0;
+const BAR: f32 = 6.0;
 
 /// Offers the release once per version: install it now, see what changed, or later.
 pub struct UpdateSheet {
-    title: String,
+    title: &'static str,
+    versions: String,
     text: String,
-    busy: bool,
+    /// How far the download is.
+    percent: Option<u32>,
+    images: Rc<Images>,
+    scale: f32,
 }
 
 impl UpdateSheet {
-    fn texts(&self, painter: &Painter) -> Result<(Text, Text)> {
-        Ok((
-            painter.line(&self.title, bold(15.0))?,
-            painter.text(&self.text, plain(12.0), WIDTH, Wrap::Lines)?,
-        ))
+    fn text(&self, painter: &Painter) -> Result<Text> {
+        painter.text(&self.text, plain(13.0), INNER, Wrap::Lines)
     }
 }
 
 impl Sheet for UpdateSheet {
     fn size(&self, painter: &Painter) -> Result<(f32, f32)> {
-        let (title, text) = self.texts(painter)?;
-        let (left, top, right, bottom) = MARGIN;
-        let inner = title.height + TITLE_GAP + text.height + LINKS_GAP + LINKS;
-        Ok((left + WIDTH + right, top + inner + bottom))
+        let inner = ICON + TEXT_ABOVE + self.text(painter)?.height + BUTTONS_ABOVE + PILL;
+        Ok((WIDTH, 2.0 * MARGIN + inner))
     }
 
     fn paint(&self, ui: &Ui) -> Result<()> {
-        let (title, text) = self.texts(ui.painter)?;
-        let (x, mut y) = (MARGIN.0, MARGIN.1);
-        ui.page.text(&title, x, y, ui.look.text)?;
-        y += title.height + TITLE_GAP;
-        ui.page.text(&text, x, y, ui.ink(MUTED))?;
-        y += text.height + LINKS_GAP;
+        let icon = Area::new(MARGIN, MARGIN, ICON, ICON);
+        if let Some(logo) = self.images.get(&shell::logo(), ICON * self.scale) {
+            ui.page.image(&logo, icon, 1.0)?;
+        }
+        let x = icon.right() + ICON_GAP;
+        let titles = Area::new(x, icon.y, WIDTH - MARGIN - x, icon.h);
+        ui.titles(titles, (self.title, 16.0), (&self.versions, 12.5))?;
+        let text = self.text(ui.painter)?;
+        let y = icon.bottom() + TEXT_ABOVE;
+        ui.page.text(&text, MARGIN, y, ui.ink(MUTED))?;
 
-        let middle = y + LINKS / 2.0;
-        let click = |action| (!self.busy).then(|| Touch::click(action));
-        let right = x + WIDTH;
-        let now = click(Action::Update).filter(|_| PUBLISHED);
-        let left = ui.link(right, middle, "지금 업데이트", true, now)?;
+        let row = Area::new(MARGIN, y + text.height + BUTTONS_ABOVE, INNER, PILL);
+        if let Some(percent) = self.percent {
+            return ui.bar(row, BAR, percent as f32 / 100.0, ui.look.accent);
+        }
+        let click = |action| Some(Touch::click(action));
+        let at = |x, text| -> Result<Area> {
+            Ok(Area::new(x, row.y, ui.pill_width(text, None)?, row.h))
+        };
+        let (changes, later, now) = ("변경 내용", "나중에", "업데이트");
+        ui.pill(
+            at(row.x, changes)?,
+            None,
+            changes,
+            false,
+            click(Action::Changes),
+        )?;
+        let right = row.right() - ui.pill_width(now, None)?;
+        let button = at(right, now)?;
+        ui.pill(
+            button,
+            None,
+            now,
+            true,
+            click(Action::Update).filter(|_| PUBLISHED),
+        )?;
         if !PUBLISHED {
             let tip = Touch::default().tip("개발 빌드에서는 설치할 수 없어요");
-            ui.touch(Area::new(left, y, right - left, LINKS), tip);
+            ui.touch(button, tip);
         }
-        let later = click(Action::CloseFlyout);
-        let left = ui.link(left - LINK_GAP, middle, "나중에", false, later)?;
-        let changes = click(Action::Changes);
-        ui.link(left - LINK_GAP, middle, "변경 내용", false, changes)?;
-        Ok(())
+        let left = right - BUTTON_GAP - ui.pill_width(later, None)?;
+        ui.pill(
+            at(left, later)?,
+            None,
+            later,
+            false,
+            click(Action::CloseFlyout),
+        )
     }
 }
 
@@ -288,7 +303,7 @@ impl App {
         if !self.update_open() {
             return Ok(());
         }
-        let Some(sheet) = self.pending().map(|r| self.updates.sheet(r)) else {
+        let Some(sheet) = self.update_sheet() else {
             return self.close_flyout().map(drop);
         };
         if let Some(shown) = &mut self.shown {
@@ -302,8 +317,39 @@ impl App {
         matches!(open, Some(Open::Update(_)))
     }
 
+    fn update_sheet(&self) -> Option<UpdateSheet> {
+        let release = self.pending()?;
+        let updates = &self.updates;
+        let percent = match updates.stage {
+            Stage::Loading(percent) => Some(percent),
+            _ => None,
+        };
+        let (title, text) = match percent {
+            Some(percent) => (
+                "새 버전을 받고 있어요",
+                format!("받는 중… {percent}%. 다 받으면 도크가 잠깐 꺼졌다 다시 켜져요."),
+            ),
+            None if updates.failed => (
+                "업데이트하지 못했어요",
+                "잠시 뒤 다시 해 보거나, 변경 내용 페이지에서 zip을 받아 주세요.".into(),
+            ),
+            None => (
+                "새 버전이 나왔어요",
+                "업데이트하면 도크가 잠깐 꺼졌다 다시 켜져요.".into(),
+            ),
+        };
+        Some(UpdateSheet {
+            title,
+            versions: format!("{} → {}", Version::current(), release.version),
+            text,
+            percent,
+            images: self.images.clone(),
+            scale: self.dock.screen.scale,
+        })
+    }
+
     fn open_update(&mut self) -> Result<()> {
-        let Some(sheet) = self.pending().map(|r| self.updates.sheet(r)) else {
+        let Some(sheet) = self.update_sheet() else {
             return Ok(());
         };
         self.put_up(self.dock.pill(), |_, _| (Open::Update(sheet), None))
@@ -345,16 +391,6 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn update_menu(&self) -> Vec<Entry<Action>> {
-        let mut menu = Vec::new();
-        if PUBLISHED {
-            menu.push(Entry::new("지금 업데이트", Action::Update));
-        }
-        menu.push(Entry::new("변경 내용 보기", Action::Changes));
-        menu.push(Entry::new("이 버전 건너뛰기", Action::SkipUpdate));
-        menu
-    }
-
     /// Installs, with the flyout showing how far it is.
     pub(super) fn update_now(&mut self) -> Result<()> {
         if !self.update_open() {
@@ -379,8 +415,8 @@ impl App {
 
     /// A made-up release, for checks.
     pub(super) fn sample_update(&mut self) -> Option<Open> {
-        let release = self.updates.found.insert(Release::sample()).clone();
-        Some(Open::Update(self.updates.sheet(&release)))
+        self.updates.found = Some(Release::sample());
+        self.update_sheet().map(Open::Update)
     }
 
     // ---- the settings window ------------------------------------------------------------------------

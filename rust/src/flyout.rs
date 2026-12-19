@@ -1,14 +1,14 @@
-//! Windows next to the dock: acrylic with one picture on it, drawn anew when something changes. What it shows is a
+//! Windows next to the dock: glass with one picture on it, drawn anew when something changes. What it shows is a
 //! `Sheet`, which also says what each part of the picture does.
 
 use crate::app::Action;
 use crate::canvas::Canvas;
 use crate::lens::Rect;
 use crate::log;
-use crate::look::{Look, argb, fade};
+use crate::look::{Look, WHITE, argb, fade, ink_on, lit};
 use crate::metrics::Edge;
 use crate::paint::{Area, Fill, Font, Page, Painter, Wrap, bold, icons, plain};
-use crate::popup::Popup;
+use crate::popup::{GLASS_RADIUS, Popup};
 use crate::tray::{Button, Mouse};
 use crate::window::{self, Role};
 use std::cell::{Cell, RefCell};
@@ -18,7 +18,8 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, ReleaseCapture, SetCapture, VK_ESCAPE,
+    GetCapture, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_APPS, VK_BACK, VK_DOWN, VK_ESCAPE,
+    VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
@@ -29,7 +30,7 @@ const ICON_BUTTON: f32 = 30.0;
 const ICON_BUTTON_GLYPH: f32 = 13.0;
 pub const MUTED: u8 = 0xA8;
 pub const FAINT: u8 = 0x70;
-const LINK_PADDING: (f32, f32) = (8.0, 3.0);
+const LINK_PADDING: (f32, f32) = (10.0, 4.0);
 /// Between two links.
 pub const LINK_GAP: f32 = 6.0;
 /// The scroll bar is a slim pill to the right of what scrolls.
@@ -40,21 +41,59 @@ const SCROLL_THUMB_LEAST: f32 = 28.0;
 /// One notch of the wheel.
 const WHEEL_STEP: f32 = 60.0;
 
-/// The deep tint over the acrylic: the system's alone turns a flat grey over light windows.
-fn tint(dark: bool) -> [Color; 2] {
-    if dark {
-        [argb(0xD0, 0x26, 0x27, 0x30), argb(0xE0, 0x12, 0x12, 0x18)]
+/// Around what lies on the glass.
+pub const PADDING: f32 = 12.0;
+pub const CARD_RADIUS: f32 = 14.0;
+/// Between cards, and between tiles.
+pub const CARD_GAP: f32 = 8.0;
+pub const PILL: f32 = 32.0;
+/// In shares of its height.
+const BADGE_RADIUS: f32 = 0.28;
+const BADGE_GLYPH: f32 = 0.53;
+const PILL_PADDING: f32 = 14.0;
+const PILL_TEXT: f32 = 13.0;
+const PILL_GLYPH: (f32, f32) = (13.0, 7.0);
+/// A finger's width apart in the other direction counts this much more when an arrow key looks for the next part.
+const ASIDE: f32 = 3.0;
+
+/// The tint over the blurred backdrop, from top to bottom: deep enough to read white on it over a white window.
+fn tint(dark: bool, clear: bool) -> [Color; 2] {
+    let [top, bottom] = if dark {
+        [argb(0xA0, 0x34, 0x37, 0x48), argb(0xBC, 0x18, 0x19, 0x26)]
     } else {
-        [argb(0xC8, 0xFF, 0xFF, 0xFF), argb(0xD8, 0xEE, 0xEF, 0xF4)]
+        [argb(0xA8, 0xFF, 0xFF, 0xFF), argb(0xBC, 0xEC, 0xEE, 0xF5)]
+    };
+    if clear {
+        [top, bottom]
+    } else {
+        [fade(top, 0xFF), fade(bottom, 0xFF)]
     }
+}
+
+/// The glass that everything lies on: its tint and the light along its outline.
+pub fn glass(page: &Page, whole: Area, look: &Look) -> Result<()> {
+    let [top, bottom] = tint(look.dark, look.clear);
+    page.fill(whole, GLASS_RADIUS, Fill::down(whole, top, bottom))?;
+    let (light, rest) = if look.dark {
+        (0x48, 0x22)
+    } else {
+        (0xFF, 0x70)
+    };
+    let rim = Fill::down(whole, fade(WHITE, light), fade(WHITE, rest));
+    page.outline(whole, GLASS_RADIUS, 1.0, rim)
 }
 
 pub trait Sheet {
     /// Width and height in DIP.
     fn size(&self, painter: &Painter) -> Result<(f32, f32)>;
     fn paint(&self, ui: &Ui) -> Result<()>;
-    fn tinted(&self) -> bool {
+    /// Nothing but Windows' own acrylic otherwise, through which what DWM draws in the window can be seen.
+    fn glass(&self) -> bool {
         true
+    }
+    /// What the keys for going back do.
+    fn back(&self) -> Option<Action> {
+        None
     }
     /// It glides and needs the next frame too.
     fn moving(&self) -> bool {
@@ -155,6 +194,105 @@ pub struct Ui<'a> {
 impl Ui<'_> {
     pub fn ink(&self, alpha: u8) -> Color {
         fade(self.look.text, alpha)
+    }
+
+    /// What the accent colour fills, such as a part that is on.
+    pub fn accent(&self, area: Area) -> Fill {
+        Fill::down(area, lit(self.look.accent), self.look.accent)
+    }
+
+    /// Writing on it.
+    pub fn on_accent(&self) -> Color {
+        ink_on(self.look.accent)
+    }
+
+    /// The plate below what belongs together.
+    pub fn plate(&self) -> Color {
+        if self.look.dark {
+            self.ink(0x14)
+        } else {
+            fade(WHITE, 0x90)
+        }
+    }
+
+    /// The plate of the chosen one among several.
+    pub fn chosen(&self) -> Color {
+        if self.look.dark {
+            self.ink(0x33)
+        } else {
+            fade(WHITE, 0xE0)
+        }
+    }
+
+    pub fn card(&self, area: Area) -> Result<()> {
+        self.page.fill(area, CARD_RADIUS, self.plate())
+    }
+
+    /// A glyph on a plate of the accent colour, in place of an icon.
+    pub fn badge(&self, area: Area, glyph: &str) -> Result<()> {
+        let radius = area.h * BADGE_RADIUS;
+        self.page.fill(area, radius, self.accent(area))?;
+        let font = icons(area.h * BADGE_GLYPH);
+        self.page.centred(glyph, font, area, self.on_accent())
+    }
+
+    /// A title over a smaller line, which may be empty, in the middle of the area's height.
+    pub fn titles(&self, area: Area, title: (&str, f32), sub: (&str, f32)) -> Result<()> {
+        let cut = |text: &str, font| self.painter.text(text, font, area.w.max(0.0), Wrap::Cut);
+        let title = cut(title.0, bold(title.1))?;
+        if sub.0.is_empty() {
+            let y = area.y + (area.h - title.height) / 2.0;
+            return self.page.text(&title, area.x, y, self.look.text);
+        }
+        let sub = cut(sub.0, plain(sub.1))?;
+        let y = area.y + (area.h - title.height - sub.height) / 2.0;
+        self.page.text(&title, area.x, y, self.look.text)?;
+        self.page
+            .text(&sub, area.x, y + title.height, self.ink(MUTED))
+    }
+
+    /// The width of a round text button.
+    pub fn pill_width(&self, text: &str, glyph: Option<&str>) -> Result<f32> {
+        let text = self.painter.line(text, bold(PILL_TEXT))?.width;
+        let glyph = glyph.map_or(0.0, |_| PILL_GLYPH.0 + PILL_GLYPH.1);
+        Ok(text + glyph + 2.0 * PILL_PADDING)
+    }
+
+    /// A round text button as high as its area; the main one has the accent colour. Without a touch it only shows
+    /// that it would be there.
+    pub fn pill(
+        &self,
+        area: Area,
+        glyph: Option<&str>,
+        text: &str,
+        main: bool,
+        touch: Option<Touch>,
+    ) -> Result<()> {
+        let works = touch.is_some();
+        let hot = touch.is_some_and(|t| self.touch(area, t));
+        let radius = area.h / 2.0;
+        let mut ink = if main {
+            self.page.fill(area, radius, self.accent(area))?;
+            self.on_accent()
+        } else {
+            self.page.fill(area, radius, self.ink(0x21))?;
+            self.look.text
+        };
+        if hot {
+            self.page.fill(area, radius, fade(ink, 0x1C))?;
+        }
+        if !works {
+            ink = fade(ink, 0x60);
+        }
+        let text = self.painter.line(text, bold(PILL_TEXT))?;
+        let mut x = area.x + PILL_PADDING;
+        if let Some(glyph) = glyph {
+            let place = Area::new(x, area.y, PILL_GLYPH.0, area.h);
+            self.page.centred(glyph, icons(PILL_GLYPH.0), place, ink)?;
+            x += PILL_GLYPH.0 + PILL_GLYPH.1;
+        }
+        let y = area.y + (area.h - text.height) / 2.0;
+        self.page.text(&text, x, y, ink)
     }
 
     /// The plate below what the pointer is on.
@@ -258,26 +396,16 @@ impl Ui<'_> {
         self.page.centred(glyph, icons(size), area, ink)
     }
 
-    /// A flat text button that ends at `right`, `middle` high; returns where it starts.
-    pub fn link(
-        &self,
-        right: f32,
-        middle: f32,
-        text: &str,
-        strong: bool,
-        touch: Option<Touch>,
-    ) -> Result<f32> {
-        let font = if strong { bold(12.0) } else { plain(12.0) };
-        let line = self.painter.line(text, font)?;
+    /// A small round text button that ends at `right`, `middle` high; returns where it starts.
+    pub fn link(&self, right: f32, middle: f32, text: &str, touch: Touch) -> Result<f32> {
+        let line = self.painter.line(text, plain(12.0))?;
         let (px, py) = LINK_PADDING;
         let (w, h) = (line.width + 2.0 * px, line.height + 2.0 * py);
         let area = Area::new(right - w, middle - h / 2.0, w, h);
-        let ink = if touch.is_some() { 0xFF } else { 0x60 };
-        if touch.is_some_and(|t| self.touch(area, t)) {
-            self.page.fill(area, 4.0, self.ink(0x1A))?;
-        }
+        let plate = if self.touch(area, touch) { 0x2C } else { 0x14 };
+        self.page.fill(area, h / 2.0, self.ink(plate))?;
         self.page
-            .text(&line, area.x + px, area.y + py, self.ink(ink))?;
+            .text(&line, area.x + px, area.y + py, self.look.text)?;
         Ok(area.x)
     }
 
@@ -304,6 +432,7 @@ impl Ui<'_> {
         };
         // The fill starts round and ends straight at the value.
         self.page.inside(part, (0.0, 0.0), || {
+            let fill = Fill::down(track, lit(fill), fill);
             self.page.fill(track, thick / 2.0, fill)
         })
     }
@@ -353,6 +482,8 @@ pub struct Place {
     pub screen: Rect,
     pub scale: f32,
     pub edge: Edge,
+    /// It comes out of the dock rather than being there at once.
+    pub animate: bool,
 }
 
 struct Press {
@@ -364,6 +495,8 @@ struct Press {
 
 pub struct Flyout {
     popup: Popup,
+    compositor: Compositor,
+    dressed: bool,
     painter: Painter,
     look: Look,
     place: Place,
@@ -371,6 +504,9 @@ pub struct Flyout {
     pointer: Option<(f32, f32)>,
     scroll: f32,
     press: Option<Press>,
+    back: Option<Action>,
+    /// The keyboard moved the pointer away from where the mouse is, which was here on the screen.
+    keyed: Option<(f32, f32)>,
     /// For the programs of tray icons, in order.
     raw: Vec<Raw>,
 }
@@ -382,12 +518,14 @@ impl Flyout {
         painter: &Painter,
         look: &Look,
         place: Place,
+        owner: Option<HWND>,
     ) -> Result<Self> {
         let style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
-        let popup = Popup::new(compositor, canvas, Role::Flyout, "GlassDock", style, None)?;
-        dress(popup.hwnd, look.dark);
+        let popup = Popup::new(compositor, canvas, Role::Flyout, "GlassDock", style, owner)?;
         Ok(Self {
             popup,
+            compositor: compositor.clone(),
+            dressed: false,
             painter: painter.clone(),
             look: *look,
             place,
@@ -395,6 +533,8 @@ impl Flyout {
             pointer: None,
             scroll: 0.0,
             press: None,
+            back: None,
+            keyed: None,
             raw: Vec::new(),
         })
     }
@@ -406,8 +546,28 @@ impl Flyout {
     /// Draws the sheet, and moves the window if its size changed.
     pub fn draw(&mut self, sheet: &dyn Sheet) -> Result<()> {
         let (w, h, pixels) = self.render(sheet)?;
+        if !std::mem::replace(&mut self.dressed, true) {
+            if sheet.glass() {
+                let scale = self.place.scale;
+                self.popup.make_glass(&self.compositor, &self.look, scale)?;
+                if self.place.animate {
+                    self.popup.rise(self.place.edge, scale)?;
+                }
+            } else {
+                dress(self.popup.hwnd, self.look.dark);
+            }
+        }
         self.popup.draw(w, h, &pixels)?;
         self.popup.show(self.corner(w, h))
+    }
+
+    /// Another page of the sheet: what was scrolled or pointed at is gone.
+    pub fn turn(&mut self) {
+        self.scroll = 0.0;
+        self.press = None;
+        if self.keyed.is_some() {
+            self.pointer = None;
+        }
     }
 
     /// The sheet's size and pixels.
@@ -420,9 +580,8 @@ impl Flyout {
         loop {
             let mut seen = Seen::default();
             let pixels = self.painter.paint(w, h, scale, |page| {
-                if sheet.tinted() {
-                    let [top, bottom] = tint(self.look.dark);
-                    page.fill(whole, 0.0, Fill::down(whole, top, bottom))?;
+                if sheet.glass() {
+                    glass(page, whole, &self.look)?;
                 }
                 let ui = Ui {
                     page,
@@ -438,6 +597,7 @@ impl Flyout {
                 Ok(())
             })?;
             self.seen = seen;
+            self.back = sheet.back();
             let wanted = self.scroll.clamp(0.0, self.most_scroll());
             if wanted == self.scroll {
                 return Ok((w, h, pixels));
@@ -460,6 +620,7 @@ impl Flyout {
             screen,
             scale,
             edge,
+            ..
         } = self.place;
         let gap = (GAP * scale) as i32;
         let centred = |middle: i32, size: i32, from: i32, to: i32| {
@@ -478,9 +639,12 @@ impl Flyout {
             screen.top,
             screen.bottom,
         );
+        let (above, below) = (pill.top - h - gap, pill.bottom + gap);
         match edge {
-            Edge::Bottom => (x, pill.top - h - gap),
-            Edge::Top => (x, pill.bottom + gap),
+            Edge::Bottom => (x, above.max(screen.top + gap)),
+            // What opens inside a flyout may have no room below.
+            Edge::Top if below + h + gap > screen.bottom => (x, above.max(screen.top + gap)),
+            Edge::Top => (x, below),
             Edge::Left => (pill.right + gap, y),
             Edge::Right => (pill.left - w - gap, y),
         }
@@ -565,12 +729,19 @@ impl Flyout {
     /// Answers a message of the flyout's window.
     pub fn on(&mut self, id: u32, w: usize, l: isize) -> Said {
         let low = |v: isize| v as u16 as i16 as f32 / self.place.scale;
-        let at = (low(l), low(l >> 16));
+        let margin = self.popup.margin() as f32 / self.place.scale;
+        let at = (low(l) - margin, low(l >> 16) - margin);
         if self.raw_button(id, at) {
             return Said::Nothing;
         }
         match id {
-            WM_MOUSEMOVE => return self.moved(at),
+            WM_MOUSEMOVE => {
+                // Windows also says so when only the window changed below the pointer.
+                if self.keyed.take_if(|was| *was != mouse()).is_none() && self.keyed.is_some() {
+                    return Said::Nothing;
+                }
+                return self.moved(at);
+            }
             WM_MOUSELEAVE => {
                 if let Some(before) = self.pointer.take() {
                     self.tell(self.icon_of(self.spot_at(before)), Mouse::Leave);
@@ -636,10 +807,46 @@ impl Flyout {
                     }
                 }
             }
-            WM_KEYDOWN if w == VK_ESCAPE.0 as usize => return Said::Act(Action::CloseFlyout),
+            WM_KEYDOWN => return self.typed(VIRTUAL_KEY(w as u16)),
             _ => {}
         }
         Said::Nothing
+    }
+
+    fn typed(&mut self, key: VIRTUAL_KEY) -> Said {
+        let spot = self.pointer.and_then(|p| self.spot_at(p));
+        let touch = spot.map(|s| self.seen.spots[s].touch.clone());
+        let touch = touch.unwrap_or_default();
+        let act = |action: Option<Action>| action.map_or(Said::Nothing, Said::Act);
+        let close = || Some(Action::CloseFlyout);
+        match key {
+            VK_ESCAPE => act(self.back.clone().or_else(close)),
+            VK_BACK => act(self.back.clone()),
+            VK_RETURN | VK_SPACE => act(touch.click),
+            VK_APPS => act(touch.menu),
+            VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN => {
+                let way = match key {
+                    VK_LEFT => (-1.0, 0.0),
+                    VK_RIGHT => (1.0, 0.0),
+                    VK_UP => (0.0, -1.0),
+                    _ => (0.0, 1.0),
+                };
+                let from = spot.map(|s| self.seen.spots[s].area);
+                let clickable = |s: &&Spot| s.touch.click.is_some();
+                let parts = self.seen.spots.iter().filter(clickable).map(|s| s.area);
+                if let Some(next) = nearest(from, parts, way) {
+                    self.keyed = Some(mouse());
+                    self.pointer = Some((next.x + next.w / 2.0, next.y + next.h / 2.0));
+                    return Said::Redraw;
+                }
+                match key {
+                    VK_LEFT => act(self.back.clone()),
+                    VK_RIGHT => Said::Nothing,
+                    _ => self.scroll_to(self.scroll + way.1 * WHEEL_STEP),
+                }
+            }
+            _ => Said::Nothing,
+        }
     }
 
     fn release(&self) {
@@ -718,6 +925,38 @@ impl Flyout {
     }
 }
 
+/// Where the mouse is on the screen.
+fn mouse() -> (f32, f32) {
+    let mut at = POINT::default();
+    if let Err(e) = unsafe { GetCursorPos(&mut at) } {
+        log::debug(format!("where the mouse is cannot be told: {e}"));
+    }
+    (at.x as f32, at.y as f32)
+}
+
+/// The part an arrow key goes to from this one, or the first one when none is chosen yet.
+fn nearest(
+    from: Option<Area>,
+    parts: impl Iterator<Item = Area>,
+    (dx, dy): (f32, f32),
+) -> Option<Area> {
+    let middle = |a: &Area| (a.x + a.w / 2.0, a.y + a.h / 2.0);
+    let Some(from) = from.as_ref().map(middle) else {
+        let mut parts = parts;
+        return parts.next();
+    };
+    let far = |part: &Area| {
+        let to = middle(part);
+        let (x, y) = (to.0 - from.0, to.1 - from.1);
+        let ahead = x * dx + y * dy;
+        // In the same row or column even a distant one comes before the ones beside it.
+        let aside = (x * dy).abs() + (y * dx).abs();
+        (ahead > 1.0 && (dx == 0.0 || aside < part.h / 2.0)).then_some(ahead + ASIDE * aside)
+    };
+    let parts = parts.filter_map(|p| Some((far(&p)?, p)));
+    parts.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, p)| p)
+}
+
 /// How far a pressed pointer moves before it drags, in DIP: twice what Windows uses for text, as the dock is
 /// clicked in passing.
 pub fn drag_distance() -> f32 {
@@ -794,5 +1033,25 @@ impl Drop for Thumb {
         if let Err(e) = unsafe { DwmUnregisterThumbnail(self.0) } {
             log::debug(format!("a live picture was already gone: {e}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arrow_keys_go_to_the_nearest_part() {
+        let wide = |y| Area::new(0.0, y, 300.0, 38.0);
+        let tile = |x| Area::new(x, 0.0, 90.0, 60.0);
+        let parts = [tile(0.0), tile(100.0), tile(200.0), wide(70.0), wide(108.0)];
+        let go = |from, way| nearest(from, parts.into_iter(), way);
+        assert_eq!(go(None, (0.0, 1.0)), Some(parts[0]));
+        assert_eq!(go(Some(parts[0]), (1.0, 0.0)), Some(parts[1]));
+        assert_eq!(go(Some(parts[2]), (0.0, 1.0)), Some(parts[3]));
+        assert_eq!(go(Some(parts[3]), (0.0, 1.0)), Some(parts[4]));
+        assert_eq!(go(Some(parts[3]), (0.0, -1.0)), Some(parts[1]));
+        assert_eq!(go(Some(parts[4]), (0.0, 1.0)), None);
+        assert_eq!(go(Some(parts[3]), (-1.0, 0.0)), None);
     }
 }

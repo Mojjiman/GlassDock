@@ -8,9 +8,8 @@ use crate::images::Images;
 use crate::json::Value;
 use crate::launch::{Job, Launcher};
 use crate::lens::Rect;
-use crate::look::Look;
+use crate::look::{Look, fade, rgb};
 use crate::media::Command;
-use crate::menu::{self, Anchor, Entry};
 use crate::metrics::Edge;
 use crate::paint::Painter;
 use crate::pins;
@@ -32,6 +31,7 @@ use desktop::Desktop;
 use drag::Drag;
 use flyouts::{Folders, Shown};
 use keyboard::Focus;
+use menus::{Of, Page};
 use places::Places;
 use std::path::Path;
 use std::rc::Rc;
@@ -39,6 +39,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use updates::Updates;
 use widgets::Widgets;
+use windows::UI::Color;
 use windows::UI::Composition::Compositor;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::DirectComposition::DCompositionWaitForCompositorClock;
@@ -54,6 +55,7 @@ mod desktop;
 mod drag;
 mod flyouts;
 mod keyboard;
+mod menus;
 mod places;
 mod sheets;
 mod updates;
@@ -66,8 +68,6 @@ const SETTLE_MS: u32 = 50;
 const SAVE_MS: u32 = 500;
 /// An app that shows no window stops bouncing after this time.
 const LAUNCH_BOUNCE: Duration = Duration::from_millis(6000);
-/// Icons in menus, in DIP.
-const MENU_ICON: f32 = 16.0;
 /// More failures than this within the time mean that the dock is broken; starting anew is the way out.
 const FAULTS: (usize, Duration) = (3, Duration::from_secs(60));
 
@@ -105,23 +105,6 @@ const SHEET: usize = 22;
 const UPDATE: usize = 23;
 const CLEAN_UP: usize = 24;
 
-/// The built-in tiles that can be hidden, and their names in the menu.
-const SYSTEM_TILES: [(&str, &str); 6] = [
-    ("start", "시작 버튼"),
-    ("tray", "숨겨진 아이콘"),
-    ("quickSettings", "빠른 설정"),
-    ("clock", "시계"),
-    ("notifications", "알림"),
-    ("showDesktop", "바탕 화면 보기"),
-];
-
-const EDGES: [(Edge, &str); 4] = [
-    (Edge::Bottom, "아래"),
-    (Edge::Top, "위"),
-    (Edge::Left, "왼쪽"),
-    (Edge::Right, "오른쪽"),
-];
-
 /// Everything a menu can do. Texts are app keys, tile ids or paths.
 #[derive(Clone, Debug)]
 pub enum Action {
@@ -147,6 +130,8 @@ pub enum Action {
     CopyText(String),
     CloseWindow(isize),
     CloseFlyout,
+    /// Another page of the open menu, or back to the first.
+    MenuPage(Option<Page>),
     ChooseFolder,
     Launch {
         key: String,
@@ -784,185 +769,6 @@ impl App {
         set_timer(self.host, BOUNCE, LAUNCH_BOUNCE.as_millis() as u32 + 1);
     }
 
-    // ---- menus --------------------------------------------------------------------------------------
-
-    fn open_menu(&mut self, hit: Hit) -> Result<()> {
-        self.close_flyout()?;
-        let edge = self.dock.metrics.edge;
-        let (entries, anchor) = match hit {
-            Hit::Tile(tile) => {
-                let anchor = Anchor::Tile(self.dock.tile(tile), edge);
-                let element = &self.dock.elements[tile];
-                match element.kind {
-                    Kind::App(app) => (self.app_menu(app), anchor),
-                    Kind::System(System::Start) => {
-                        keys::open_power_menu();
-                        return Ok(());
-                    }
-                    Kind::System(System::Update) => (self.update_menu(), anchor),
-                    Kind::Widget(widget) => (self.widget_menu(widget, &element.key), anchor),
-                    _ => (self.tile_menu(&element.key), anchor),
-                }
-            }
-            _ => (self.dock_menu(), Anchor::Pointer(edge)),
-        };
-        self.dock.set_still(true)?;
-        let chosen = menu::show(self.dock.input, entries, anchor, self.dock.look.dark);
-        self.dock.set_still(false)?;
-        self.pointed = true;
-        self.keep_after_use();
-        match chosen? {
-            Some(action) => self.act(action),
-            None => Ok(()),
-        }
-    }
-
-    fn app_menu(&self, app: usize) -> Vec<Entry<Action>> {
-        let item = &self.items[app];
-        let key = || item.key.clone();
-        let mut menu = Vec::new();
-        let icon = (MENU_ICON * self.dock.screen.scale).round() as i32;
-        for w in &item.windows {
-            let title = if w.title.trim().is_empty() {
-                &item.name
-            } else {
-                &w.title
-            };
-            let image = shell::load(&Source::Window(w.handle), icon);
-            let image = image.inspect_err(|e| log::debug(format!("{title}: {e}")));
-            menu.push(Entry::new(title, Action::Show(w.handle)).icon(image.ok()));
-        }
-        if !item.windows.is_empty() {
-            menu.push(Entry::Line);
-        }
-        let launch = |label: &str, elevated| {
-            let key = key();
-            Entry::new(label, Action::Launch { key, elevated })
-        };
-        if item.is_group() {
-            menu.push(Entry::new("펼쳐 보기", Action::Unfold(key())));
-            menu.push(Entry::new("이름 바꾸기", Action::Rename(key())));
-            menu.push(Entry::new("묶음 풀기", Action::Ungroup(key())));
-            menu.push(Entry::new("묶음을 도크에서 제거", Action::Unpin(key())));
-        } else if let Some(folder) = item.pin.as_ref().filter(|p| p.is_folder()) {
-            menu.push(Entry::new("펼쳐 보기", Action::Unfold(key())));
-            menu.push(launch("탐색기에서 열기", false));
-            let sort = |label, by, on| Entry::new(label, Action::Sort(key(), by)).checked(on);
-            let orders = vec![
-                sort("최신순", "date", !folder.by_name),
-                sort("이름순", "name", folder.by_name),
-            ];
-            menu.push(Entry::sub("정렬", orders));
-            menu.push(Entry::new("도크에서 고정 해제", Action::Unpin(key())));
-        } else {
-            let running = !item.windows.is_empty();
-            menu.push(launch(if running { "새 창" } else { "열기" }, false));
-            menu.push(launch("관리자 권한으로 실행", true));
-            menu.push(match item.pin {
-                Some(_) => Entry::new("도크에서 고정 해제", Action::Unpin(key())),
-                None => Entry::new("도크에 고정", Action::Pin(key())),
-            });
-        }
-        if let Some(file) = item.file().filter(|f| Path::new(f).exists()) {
-            menu.push(Entry::new("파일 위치 열기", Action::Locate(file)));
-        }
-        if !item.windows.is_empty() {
-            let close = match item.windows.len() {
-                1 => "창 닫기",
-                _ => "모든 창 닫기",
-            };
-            menu.push(Entry::Line);
-            menu.push(Entry::new(close, Action::CloseWindows(key())));
-            menu.push(Entry::new("작업 끝내기", Action::EndTask(key())));
-        }
-        menu
-    }
-
-    fn dock_menu(&self) -> Vec<Entry<Action>> {
-        let s = &self.store.now;
-        let edge = |(edge, label): (Edge, &str)| {
-            Entry::new(label, Action::MoveDock(edge)).checked(edge == s.metrics.edge)
-        };
-        let auto_hide = s.auto_hide.enabled;
-        let mut menu = Vec::new();
-        if let Some(release) = self.pending().filter(|_| PUBLISHED) {
-            let label = format!("GlassDock {}로 업데이트", release.version);
-            menu.extend([Entry::new(label, Action::Update), Entry::Line]);
-        }
-        menu.extend([
-            settings_entry(),
-            Entry::new("작업 관리자", Action::Open("taskmgr.exe")),
-            Entry::new(
-                "Windows 작업 표시줄 설정",
-                Action::Open("ms-settings:taskbar"),
-            ),
-            Entry::Line,
-            self.add_widget_menu(),
-            self.system_tiles_menu(),
-            self.folder_menu(),
-            Entry::sub("도크 위치", EDGES.map(edge).into()),
-            Entry::new("자동 숨기기", Action::AutoHide(!auto_hide)).checked(auto_hide),
-            Entry::new("도크 잠그기", Action::Lock(!s.locked)).checked(s.locked),
-            Entry::Line,
-            Entry::new("GlassDock 종료", Action::Quit),
-        ]);
-        menu
-    }
-
-    fn tile_menu(&self, id: &str) -> Vec<Entry<Action>> {
-        if self.store.now.locked {
-            return vec![settings_entry()];
-        }
-        let mut menu: Vec<_> = self.move_entries(id).into();
-        menu.extend([
-            Entry::new("도크에서 숨기기", Action::ShowTile(id.into(), false)),
-            Entry::Line,
-            self.system_tiles_menu(),
-            settings_entry(),
-        ]);
-        menu
-    }
-
-    fn move_entries(&self, id: &str) -> [Entry<Action>; 2] {
-        let (back, forward) = if self.dock.metrics.edge.vertical() {
-            ("위로 옮기기", "아래로 옮기기")
-        } else {
-            ("왼쪽으로 옮기기", "오른쪽으로 옮기기")
-        };
-        [
-            Entry::new(back, Action::MoveTile(id.into(), false)),
-            Entry::new(forward, Action::MoveTile(id.into(), true)),
-        ]
-    }
-
-    /// The built-in tiles with check marks, so a hidden one can be brought back.
-    fn system_tiles_menu(&self) -> Entry<Action> {
-        let s = &self.store.now;
-        let entries = SYSTEM_TILES.map(|(kind, label)| {
-            let shown = s.tiles.iter().any(|t| t.kind == kind && t.enabled);
-            Entry::new(label, Action::ShowTile(kind.into(), !shown))
-                .checked(shown)
-                .enabled(!s.locked)
-        });
-        Entry::sub("기본 칸 표시", entries.into())
-    }
-
-    fn folder_menu(&self) -> Entry<Action> {
-        let known = shell::known_folders().into_iter().map(|(label, path)| {
-            let free = !self.folder_pinned(&path);
-            Entry::new(label, Action::PinFolder(path)).enabled(free)
-        });
-        let mut entries: Vec<_> = known.collect();
-        entries.push(Entry::Line);
-        entries.push(Entry::new("다른 폴더 선택…", Action::ChooseFolder));
-        Entry::sub("폴더 고정", entries).enabled(!self.store.now.locked)
-    }
-
-    fn folder_pinned(&self, path: &str) -> bool {
-        let mut folders = self.store.now.pins.iter().filter_map(|p| p.path.as_deref());
-        folders.any(|p| p.eq_ignore_ascii_case(path))
-    }
-
     fn find(&self, key: &str) -> Option<&Item> {
         self.items.iter().find(|i| i.key == key)
     }
@@ -983,15 +789,9 @@ impl App {
                 }
             }
             Action::Rename(key) => self.rename(&key)?,
-            Action::GroupMenu(key) => {
-                let entries = vec![
-                    Entry::new("이름 바꾸기", Action::Rename(key.clone())),
-                    Entry::new("묶음 풀기", Action::Ungroup(key)),
-                ];
-                self.flyout_menu(entries)?;
-            }
+            Action::GroupMenu(key) => self.flyout_menu(Of::Group(key))?,
             Action::OpenChild(group, child) => self.open_child(&group, &child)?,
-            Action::ChildMenu(group, child) => self.flyout_menu(self.child_menu(&group, &child))?,
+            Action::ChildMenu(group, child) => self.flyout_menu(Of::Child(group, child))?,
             Action::LaunchChild {
                 group,
                 child,
@@ -1008,14 +808,7 @@ impl App {
                 self.close_flyout()?;
                 self.launcher.run(Job::File(path), false);
             }
-            Action::FileMenu(path) => {
-                let entries = vec![
-                    Entry::new("열기", Action::OpenFile(path.clone())),
-                    Entry::new("파일 위치 열기", Action::Locate(path.clone())),
-                    Entry::new("경로 복사", Action::CopyText(path)),
-                ];
-                self.flyout_menu(entries)?;
-            }
+            Action::FileMenu(path) => self.flyout_menu(Of::File(path))?,
             Action::DragFile(path) => self.drag_file(&path)?,
             Action::CopyText(text) => {
                 if let Err(e) = shell::copy_text(self.host, &text) {
@@ -1027,6 +820,7 @@ impl App {
                 self.close_flyout()?;
             }
             Action::CloseFlyout => drop(self.close_flyout()?),
+            Action::MenuPage(_) => self.chosen(action)?,
             Action::ChooseFolder => {
                 if let Some(path) = shell::pick_folder(self.dock.input)? {
                     self.act(Action::PinFolder(path))?;
@@ -1128,10 +922,6 @@ impl App {
             }
         }
     }
-}
-
-fn settings_entry() -> Entry<Action> {
-    Entry::new("GlassDock 설정", Action::Settings)
 }
 
 fn process_of(window: isize) -> u32 {

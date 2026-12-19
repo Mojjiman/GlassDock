@@ -1,93 +1,44 @@
-//! The settings window: a list of pages on the left, cards on the right, drawn like the flyouts. It has a thread of
-//! its own, so the dock goes on while the window is moved or one of its menus is open; the two send each other
-//! messages. Port of `SettingsWindow`.
+//! The settings window: what the mouse and the keyboard do in it, and the window around what `board` draws. It has
+//! a thread of its own, so the dock goes on while the window is moved; the two send each other messages.
 
+use crate::board::{Board, CAPTION, Focus, LEAST, Part, Place, Press, SIZE, THUMB};
 use crate::crash::guard;
+use crate::images::Images;
 use crate::json::Value;
 use crate::lens::Rect;
-use crate::look::{self, WHITE, fade, rgb};
-use crate::menu::{self, Anchor, Entry};
-use crate::metrics::Edge;
-use crate::pages::{self, Block, Card, Control, Does, PAGES, UpdateCard, WRONG_COLOUR};
-use crate::paint::{Area, Page, Painter, Wrap, bold, icons, plain};
-use crate::rename::{Inks, delete, font};
+use crate::look::{self, hex};
+use crate::pages::{
+    self, ACCENT_PATH, ACCENTS, Control, Does, PAGES, STYLE_PATH, STYLES, UpdateCard,
+};
+use crate::paint::Image;
 use crate::settings::Settings;
-use crate::{log, report, window};
-use std::cell::{Cell, RefCell};
+use crate::{log, preview, report, shell, window};
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use windows::UI::Color;
-use windows::UI::ViewManagement::UIColorType;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{SetWindowTheme, WM_MOUSELEAVE};
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
+use windows::Win32::UI::HiDpi::{
+    GetDpiForMonitor, GetDpiForWindow, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 const TITLE: PCWSTR = w!("GlassDock 설정");
 const CLASS: PCWSTR = w!("GlassDock.Settings");
-/// Posted when there is news from the dock.
+/// Posted when there is news from the dock, and when pictures have been loaded.
 const NEWS: u32 = WM_APP;
 /// The icon's number in the program; see build.rs.
 const ICON: PCWSTR = PCWSTR(1 as _);
-
-// Lengths are DIP.
-pub const SIZE: (f32, f32) = (820.0, 600.0);
-const LEAST: (f32, f32) = (640.0, 420.0);
-const NAV_WIDTH: f32 = 200.0;
-const NAV_PADDING: (f32, f32) = (8.0, 12.0);
-const NAV_ITEM: f32 = 40.0;
-const NAV_GLYPH: f32 = 16.0;
-const NAV_INDENT: f32 = 14.0;
-const NAV_TEXT: f32 = 28.0;
-const NAV_MARK: (f32, f32) = (3.0, 16.0);
-
-const PAGE_PADDING: f32 = 24.0;
-const PAGE_TOP: f32 = 16.0;
-const TITLE_SIZE: f32 = 26.0;
-const TITLE_GAP: f32 = 16.0;
-const CARD_PADDING: (f32, f32) = (16.0, 12.0);
-const CARD_GAP: f32 = 4.0;
-const CARD_RADIUS: f32 = 6.0;
-const CARD_TEXT_GAP: f32 = 2.0;
-/// Between a card's text and its control.
-const CONTROL_GAP: f32 = 16.0;
-const SECTION: (f32, f32, f32) = (4.0, 16.0, 8.0);
-const NOTE: (f32, f32) = (4.0, 12.0);
-const TEXT: f32 = 14.0;
-const SMALL: f32 = 12.0;
-const SMALL_ALPHA: u8 = 0xB3;
-const NOTE_ALPHA: u8 = 0xA6;
-/// A card whose setting has no effect right now.
-const OFF_OPACITY: f32 = 0.45;
-
-const FIELD_HEIGHT: f32 = 32.0;
-const FIELD_WIDTH: f32 = 180.0;
-const FIELD_PADDING: f32 = 11.0;
-const FIELD_RADIUS: f32 = 4.0;
-const CHEVRON: &str = "\u{E70D}";
-const CHEVRON_SIZE: f32 = 10.0;
-const CHEVRON_ROOM: f32 = 30.0;
-const CHECK: &str = "\u{E73E}";
-const CHECK_SIDE: f32 = 20.0;
-const BUTTON_WIDTH: f32 = 90.0;
-const TRACK: (f32, f32) = (180.0, 4.0);
-const THUMB: f32 = 20.0;
-const THUMB_INNER: f32 = 12.0;
-const VALUE_GAP: f32 = 8.0;
-const FOCUS_GAP: f32 = 3.0;
-
-const SCROLL_LANE: f32 = 14.0;
-const SCROLL_THUMB: (f32, f32) = (4.0, 6.0);
-const SCROLL_LEAST: f32 = 28.0;
 const WHEEL_STEP: f32 = 60.0;
-
-const ACCENT_PATH: &str = "appearance.accentColor";
+/// An arrow key moves a colour's strip this far.
+const STRIP_STEP: f32 = 0.02;
+const COLOUR_DIGITS: usize = 6;
 
 /// What the window wants from the dock.
 #[derive(Clone, Debug)]
@@ -108,6 +59,8 @@ pub enum News {
     Update(UpdateCard),
     /// The problem report is done, or not.
     Reported(Option<PathBuf>),
+    /// The desktop's picture has been read.
+    Wallpapers(Vec<Image>),
 }
 
 /// The dock's end of it.
@@ -157,502 +110,6 @@ impl SettingsWindow {
     }
 }
 
-// ---- what it looks like ---------------------------------------------------------------------------------
-
-#[derive(Clone, Copy)]
-struct Colours {
-    dark: bool,
-    back: Color,
-    card: Color,
-    card_line: Color,
-    field: Color,
-    field_hot: Color,
-    field_line: Color,
-    ink: Color,
-    accent: Color,
-    on_accent: Color,
-    wrong: Color,
-}
-
-impl Colours {
-    /// Windows' own choice for apps, which may differ from the taskbar's.
-    fn now() -> Self {
-        Self::of(look::personalize("AppsUseLightTheme") == Some(0))
-    }
-
-    fn of(dark: bool) -> Self {
-        if dark {
-            Self {
-                dark,
-                back: rgb(0x20, 0x20, 0x20),
-                card: rgb(0x2B, 0x2B, 0x2B),
-                card_line: rgb(0x1D, 0x1D, 0x1D),
-                field: rgb(0x37, 0x37, 0x37),
-                field_hot: rgb(0x3D, 0x3D, 0x3D),
-                field_line: rgb(0x48, 0x48, 0x48),
-                ink: WHITE,
-                accent: look::windows_colour(UIColorType::AccentLight2),
-                on_accent: rgb(0, 0, 0),
-                wrong: rgb(0xFF, 0x99, 0xA4),
-            }
-        } else {
-            Self {
-                dark,
-                back: rgb(0xF3, 0xF3, 0xF3),
-                card: rgb(0xFB, 0xFB, 0xFB),
-                card_line: rgb(0xE5, 0xE5, 0xE5),
-                field: rgb(0xFE, 0xFE, 0xFE),
-                field_hot: rgb(0xF6, 0xF6, 0xF6),
-                field_line: rgb(0xD0, 0xD0, 0xD0),
-                ink: look::INK,
-                accent: look::windows_colour(UIColorType::AccentDark1),
-                on_accent: WHITE,
-                wrong: rgb(0xC4, 0x2B, 0x1C),
-            }
-        }
-    }
-}
-
-/// A part that can be used. Cards go by their place on the page.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Part {
-    Nav(usize),
-    Card(usize),
-    Scroll,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Focus {
-    Nav,
-    Card(usize),
-}
-
-struct Spot {
-    part: Part,
-    area: Area,
-}
-
-struct Press {
-    part: Part,
-    /// The slider's value while it is dragged: the dock's answers come later.
-    value: Option<f64>,
-    /// How far into the scroll bar's thumb it was pressed.
-    grip: f32,
-}
-
-/// Everything the window shows, and what is pressed, pointed at and has the keyboard.
-pub struct Board {
-    painter: Painter,
-    colours: Colours,
-    settings: Settings,
-    update: UpdateCard,
-    reporting: bool,
-    page: usize,
-    scroll: f32,
-    size: (f32, f32),
-    pointer: Option<(f32, f32)>,
-    press: Option<Press>,
-    focus: Focus,
-    /// The last thing used was the keyboard, so it is worth showing where it is.
-    focus_shown: bool,
-    /// The typed colour is none.
-    wrong_colour: bool,
-    spots: Vec<Spot>,
-    /// How long the whole page is.
-    content: f32,
-    /// Where the box for the colour belongs.
-    colour_at: Option<Area>,
-}
-
-impl Board {
-    pub fn new(settings: Settings, update: UpdateCard) -> Result<Self> {
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
-        Ok(Self {
-            painter: Painter::new()?,
-            colours: Colours::now(),
-            settings,
-            update,
-            reporting: false,
-            page: 0,
-            scroll: 0.0,
-            size: SIZE,
-            pointer: None,
-            press: None,
-            focus: Focus::Nav,
-            focus_shown: false,
-            wrong_colour: false,
-            spots: Vec::new(),
-            content: 0.0,
-            colour_at: None,
-        })
-    }
-
-    /// For checks.
-    pub fn turn_to(&mut self, page: usize, scroll: f32, dark: bool) {
-        self.page = page;
-        self.scroll = scroll;
-        self.colours = Colours::of(dark);
-    }
-
-    fn blocks(&self) -> Vec<Block> {
-        pages::page(self.page, &self.settings, &self.update, self.reporting)
-    }
-
-    fn card(&self, place: usize) -> Option<Card> {
-        match self.blocks().into_iter().nth(place)? {
-            Block::Card(card) => Some(card),
-            _ => None,
-        }
-    }
-
-    /// How long the page is that was drawn last.
-    pub fn content(&self) -> f32 {
-        self.content
-    }
-
-    fn most_scroll(&self) -> f32 {
-        (self.content - self.size.1).max(0.0)
-    }
-
-    /// The window's pixels.
-    pub fn render(&mut self, width: i32, height: i32, scale: f32) -> Result<Vec<u32>> {
-        self.size = (width as f32 / scale, height as f32 / scale);
-        // Once more if the page turned out shorter than it is scrolled.
-        loop {
-            let drawing = Drawing::default();
-            let painter = self.painter.clone();
-            let pixels = painter.paint(width, height, scale, |page| self.paint(page, &drawing))?;
-            self.spots = drawing.spots.into_inner();
-            self.content = drawing.content.get();
-            self.colour_at = drawing.colour_at.get();
-            let wanted = self.scroll.clamp(0.0, self.most_scroll());
-            if wanted == self.scroll {
-                return Ok(pixels);
-            }
-            self.scroll = wanted;
-        }
-    }
-
-    fn hot(&self, area: Area) -> bool {
-        self.pointer.is_some_and(|(x, y)| area.contains(x, y))
-    }
-
-    fn ink(&self, alpha: u8) -> Color {
-        fade(self.colours.ink, alpha)
-    }
-
-    fn paint(&self, page: &Page, drawing: &Drawing) -> Result<()> {
-        let (width, height) = self.size;
-        let whole = Area::new(0.0, 0.0, width + 1.0, height + 1.0);
-        page.fill(whole, 0.0, self.colours.back)?;
-        self.paint_nav(page, drawing)?;
-
-        let x = NAV_WIDTH + PAGE_PADDING;
-        let w = width - x - PAGE_PADDING;
-        let mut y = PAGE_TOP - self.scroll;
-        let title = page.painter.line(PAGES[self.page].0, bold(TITLE_SIZE))?;
-        page.text(&title, x, y, self.colours.ink)?;
-        y += title.height + TITLE_GAP;
-        for (place, block) in self.blocks().iter().enumerate() {
-            y += match block {
-                Block::Section(name) => {
-                    let (left, above, below) = SECTION;
-                    let text = page.painter.line(name, bold(15.0))?;
-                    page.text(&text, x + left, y + above, self.colours.ink)?;
-                    above + text.height + below
-                }
-                Block::Note(note) => {
-                    let (side, above) = NOTE;
-                    let most = w - 2.0 * side;
-                    let text = page.painter.text(note, plain(SMALL), most, Wrap::Lines)?;
-                    page.text(&text, x + side, y + above, self.ink(NOTE_ALPHA))?;
-                    above + text.height
-                }
-                Block::Card(card) => {
-                    let (at, high) = (Area::new(x, y, w, 0.0), Cell::new(0.0));
-                    let draw = || {
-                        high.set(self.paint_card(page, drawing, place, card, at)?);
-                        Ok(())
-                    };
-                    if card.on {
-                        draw()?;
-                    } else {
-                        page.faded(Area { h: height, ..at }, OFF_OPACITY, draw)?;
-                    }
-                    high.get() + CARD_GAP
-                }
-            };
-        }
-        drawing.content.set(y + self.scroll + PAGE_PADDING);
-        self.paint_scroll(page, drawing)
-    }
-
-    fn paint_nav(&self, page: &Page, drawing: &Drawing) -> Result<()> {
-        let (side, top) = NAV_PADDING;
-        for (i, (name, glyph)) in PAGES.iter().enumerate() {
-            let y = top + i as f32 * NAV_ITEM;
-            let area = Area::new(side, y, NAV_WIDTH - 2.0 * side, NAV_ITEM).inset(1.0);
-            drawing.spot(Part::Nav(i), area);
-            let chosen = i == self.page;
-            let plate = match (chosen, self.hot(area)) {
-                (true, _) => 0x17,
-                (false, true) => 0x0F,
-                (false, false) => 0,
-            };
-            if plate > 0 {
-                page.fill(area, FIELD_RADIUS, self.ink(plate))?;
-            }
-            if chosen {
-                let (w, h) = NAV_MARK;
-                let mark = Area::new(area.x, area.y + (area.h - h) / 2.0, w, h);
-                page.fill(mark, w / 2.0, self.colours.accent)?;
-            }
-            let x = area.x + NAV_INDENT;
-            let glyph = page.painter.line(glyph, icons(NAV_GLYPH))?;
-            let middle = |height: f32| area.y + (area.h - height) / 2.0;
-            page.text(&glyph, x, middle(glyph.height), self.colours.ink)?;
-            let name = page.painter.line(name, plain(TEXT))?;
-            page.text(&name, x + NAV_TEXT, middle(name.height), self.colours.ink)?;
-            if chosen && self.focus == Focus::Nav {
-                self.paint_focus(page, area.inset(FOCUS_GAP))?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Around what has the keyboard.
-    fn paint_focus(&self, page: &Page, area: Area) -> Result<()> {
-        if !self.focus_shown {
-            return Ok(());
-        }
-        let ring = area.inset(-FOCUS_GAP);
-        page.outline(ring, FIELD_RADIUS + FOCUS_GAP, 2.0, self.colours.ink)
-    }
-
-    fn paint_scroll(&self, page: &Page, drawing: &Drawing) -> Result<()> {
-        let Some(thumb) = self.thumb(drawing.content.get()) else {
-            return Ok(());
-        };
-        let lane = Area::new(thumb.x, 0.0, SCROLL_LANE, self.size.1);
-        drawing.spot(Part::Scroll, lane);
-        let pressed = self.press.as_ref().is_some_and(|p| p.part == Part::Scroll);
-        let hot = pressed || self.hot(lane);
-        let wide = if hot { SCROLL_THUMB.1 } else { SCROLL_THUMB.0 };
-        let alpha = if hot { 0x90 } else { 0x50 };
-        page.fill(thumb.middle(wide, thumb.h), wide / 2.0, self.ink(alpha))
-    }
-
-    /// The scroll bar's thumb; none when everything fits.
-    fn thumb(&self, content: f32) -> Option<Area> {
-        let (width, height) = self.size;
-        if content <= height {
-            return None;
-        }
-        let long = (height * height / content).max(SCROLL_LEAST);
-        let y = self.scroll / (content - height) * (height - long);
-        Some(Area::new(width - SCROLL_LANE, y, SCROLL_LANE, long))
-    }
-
-    /// How tall the card is. `at` has its corner and width.
-    fn paint_card(
-        &self,
-        page: &Page,
-        drawing: &Drawing,
-        place: usize,
-        card: &Card,
-        at: Area,
-    ) -> Result<f32> {
-        let (side, above) = CARD_PADDING;
-        let (w, h) = self.control_size(page.painter, &card.control)?;
-        let room = at.w - 2.0 * side - CONTROL_GAP - w;
-        let title = page
-            .painter
-            .text(card.title, plain(TEXT), room, Wrap::Lines)?;
-        let wrong = card.control == Control::Colour && self.wrong_colour;
-        let (text, ink) = if wrong {
-            (WRONG_COLOUR, self.colours.wrong)
-        } else {
-            (card.text.as_str(), self.ink(SMALL_ALPHA))
-        };
-        let text = match text {
-            "" => None,
-            text => Some(page.painter.text(text, plain(SMALL), room, Wrap::Lines)?),
-        };
-        let words = title.height + text.as_ref().map_or(0.0, |t| CARD_TEXT_GAP + t.height);
-        let inner = words.max(h);
-        let area = Area {
-            h: inner + 2.0 * above,
-            ..at
-        };
-        // What cannot be seen needs no drawing.
-        if area.bottom() < 0.0 || area.y > self.size.1 {
-            return Ok(area.h);
-        }
-        page.fill(area, CARD_RADIUS, self.colours.card)?;
-        page.outline(area, CARD_RADIUS, 1.0, self.colours.card_line)?;
-        let x = area.x + side;
-        let mut y = area.y + above + (inner - words) / 2.0;
-        page.text(&title, x, y, self.colours.ink)?;
-        y += title.height + CARD_TEXT_GAP;
-        if let Some(text) = &text {
-            page.text(text, x, y, ink)?;
-        }
-        let top = area.y + (area.h - h) / 2.0;
-        let control = Area::new(area.right() - side - w, top, w, h);
-        self.paint_control(page, drawing, place, card, control)?;
-        Ok(area.h)
-    }
-
-    fn control_size(&self, painter: &Painter, control: &Control) -> Result<(f32, f32)> {
-        Ok(match control {
-            Control::Choice(_, _, all) => {
-                let mut widest = FIELD_WIDTH;
-                for (_, name) in *all {
-                    let text = painter.line(name, plain(TEXT))?.width;
-                    widest = widest.max(text + FIELD_PADDING + CHEVRON_ROOM);
-                }
-                (widest.ceil(), FIELD_HEIGHT)
-            }
-            Control::Switch(..) | Control::Widget(..) => (CHECK_SIDE, CHECK_SIDE),
-            Control::Number { step, .. } => {
-                let value = if *step < 1.0 { 48.0 } else { 32.0 };
-                (value + VALUE_GAP + TRACK.0, FIELD_HEIGHT)
-            }
-            Control::Colour => (FIELD_WIDTH, FIELD_HEIGHT),
-            Control::Button(name, _) => {
-                let text = painter.line(name, plain(TEXT))?.width;
-                let wide = (text + 2.0 * FIELD_PADDING).max(BUTTON_WIDTH);
-                (wide.ceil(), FIELD_HEIGHT)
-            }
-        })
-    }
-
-    /// A button that waits for its work to end.
-    fn waits(&self, control: &Control) -> bool {
-        match control {
-            Control::Button(_, Does::Update) => self.update.busy,
-            Control::Button(_, Does::Report) => self.reporting,
-            _ => false,
-        }
-    }
-
-    fn paint_control(
-        &self,
-        page: &Page,
-        drawing: &Drawing,
-        place: usize,
-        card: &Card,
-        area: Area,
-    ) -> Result<()> {
-        let c = &self.colours;
-        let waits = self.waits(&card.control);
-        // A slider is the track with room for the thumb, not its number.
-        let touched = match card.control {
-            Control::Number { .. } => Area {
-                x: area.right() - TRACK.0,
-                w: TRACK.0,
-                ..area
-            },
-            _ => area,
-        };
-        let usable = card.on && !waits;
-        if usable {
-            drawing.spot(Part::Card(place), touched);
-        }
-        let hot = usable && self.hot(touched);
-        let field = |line: Color| {
-            let fill = if hot { c.field_hot } else { c.field };
-            page.fill(area, FIELD_RADIUS, fill)?;
-            page.outline(area, FIELD_RADIUS, 1.0, line)
-        };
-        let middle = |height: f32| area.y + (area.h - height) / 2.0;
-        match &card.control {
-            Control::Choice(_, now, all) => {
-                field(c.field_line)?;
-                let name = all.iter().find(|(value, _)| value == now).or(all.first());
-                let name = name.map_or("", |(_, name)| name);
-                let text = page.painter.line(name, plain(TEXT))?;
-                page.text(&text, area.x + FIELD_PADDING, middle(text.height), c.ink)?;
-                let end = Area::new(area.right() - CHEVRON_ROOM, area.y, CHEVRON_ROOM, area.h);
-                page.centred(CHEVRON, icons(CHEVRON_SIZE), end, self.ink(SMALL_ALPHA))?;
-            }
-            Control::Switch(_, on) | Control::Widget(_, on) => {
-                if *on {
-                    let fill = if hot { fade(c.accent, 0xE6) } else { c.accent };
-                    page.fill(area, FIELD_RADIUS, fill)?;
-                    page.centred(CHECK, icons(SMALL), area, c.on_accent)?;
-                } else {
-                    field(self.ink(0x8B))?;
-                }
-            }
-            Control::Number {
-                value, range, step, ..
-            } => {
-                let held = self.press.as_ref().filter(|p| p.part == Part::Card(place));
-                let value = held.and_then(|p| p.value).unwrap_or(*value);
-                let text = page
-                    .painter
-                    .line(&Control::written(value, *step), plain(TEXT))?;
-                let end = touched.x - VALUE_GAP;
-                page.text(&text, end - text.width, middle(text.height), c.ink)?;
-                let track = touched.middle(TRACK.0, TRACK.1);
-                page.fill(track, TRACK.1 / 2.0, self.ink(0x72))?;
-                let share = (value - range.0) / (range.1 - range.0);
-                let way = share.clamp(0.0, 1.0) as f32 * (track.w - THUMB);
-                let part = Area {
-                    w: way + THUMB / 2.0,
-                    ..track
-                };
-                page.fill(part, TRACK.1 / 2.0, c.accent)?;
-                let thumb = Area::new(track.x + way, middle(THUMB), THUMB, THUMB);
-                page.fill(thumb, THUMB / 2.0, c.field)?;
-                page.outline(thumb, THUMB / 2.0, 1.0, c.field_line)?;
-                let inner = THUMB_INNER + if hot || held.is_some() { 2.0 } else { 0.0 };
-                page.fill(thumb.middle(inner, inner), inner / 2.0, c.accent)?;
-            }
-            Control::Colour => {
-                // The text is in a real edit control on top.
-                let line = if self.wrong_colour {
-                    c.wrong
-                } else {
-                    c.field_line
-                };
-                page.fill(area, FIELD_RADIUS, c.field)?;
-                page.outline(area, FIELD_RADIUS, 1.0, line)?;
-                if self.focus == Focus::Card(place) && !self.wrong_colour {
-                    let under = Area::new(area.x + 1.0, area.bottom() - 2.0, area.w - 2.0, 2.0);
-                    page.fill(under, 1.0, c.accent)?;
-                }
-                drawing.colour_at.set(Some(area));
-                return Ok(());
-            }
-            Control::Button(name, _) => {
-                field(c.field_line)?;
-                let ink = self.ink(if waits { 0x5C } else { 0xFF });
-                page.centred(name, plain(TEXT), area, ink)?;
-            }
-        }
-        if self.focus == Focus::Card(place) {
-            self.paint_focus(page, touched)?;
-        }
-        Ok(())
-    }
-}
-
-/// What drawing found out.
-#[derive(Default)]
-struct Drawing {
-    spots: RefCell<Vec<Spot>>,
-    content: Cell<f32>,
-    colour_at: Cell<Option<Area>>,
-}
-
-impl Drawing {
-    fn spot(&self, part: Part, area: Area) {
-        self.spots.borrow_mut().push(Spot { part, area });
-    }
-}
-
 // ---- using it -------------------------------------------------------------------------------------------
 
 /// What is left to do once nothing holds the window's state: these run messages of their own.
@@ -660,20 +117,14 @@ enum Then {
     /// Windows' own answer.
     Default,
     Done,
-    /// The choices of a card, below this part of the window.
-    Choose(usize, Area),
     Place(RECT),
     /// The report could not be made.
     NoReport,
-    /// The keyboard goes to the box for the colour (true), or back to the window.
-    Type(bool),
 }
 
 struct State {
     board: Board,
     hwnd: HWND,
-    edit: HWND,
-    font: HFONT,
     scale: f32,
     ask: Box<dyn Fn(Ask)>,
     tell: Sender<News>,
@@ -683,7 +134,6 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
-    static INKS: Cell<Option<Inks>> = const { Cell::new(None) };
 }
 
 impl State {
@@ -695,17 +145,6 @@ impl State {
         (self.ask)(Ask::Set(path, value.into()));
     }
 
-    fn part_at(&self, (x, y): (f32, f32)) -> Option<(Part, Area)> {
-        let mut spots = self.board.spots.iter().rev();
-        let spot = spots.find(|s| s.area.contains(x, y))?;
-        Some((spot.part, spot.area))
-    }
-
-    fn area_of(&self, part: Part) -> Option<Area> {
-        let spot = self.board.spots.iter().find(|s| s.part == part)?;
-        Some(spot.area)
-    }
-
     fn on(&mut self, id: u32, w: usize, l: isize) -> Then {
         let low = |v: isize| v as u16 as i16 as f32 / self.scale;
         let at = (low(l), low(l >> 16));
@@ -715,36 +154,28 @@ impl State {
             WM_SIZE => self.redraw(),
             WM_DPICHANGED => {
                 self.scale = w as u16 as f32 / 96.0;
-                self.set_font();
                 return Then::Place(unsafe { *(l as *const RECT) });
             }
             WM_SETTINGCHANGE => {
-                self.board.colours = Colours::now();
-                dress(self.hwnd, &self.board.colours);
-                self.redraw();
+                if w as u32 == SPI_SETDESKWALLPAPER.0 {
+                    self.read_wallpapers();
+                }
+                self.recolour();
                 return Then::Default;
             }
-            WM_SETFOCUS => {
+            WM_SETFOCUS => self.redraw(),
+            WM_KILLFOCUS => {
+                self.board.typed = None;
                 self.redraw();
-                let typing =
-                    matches!(self.board.focus, Focus::Card(place) if self.is_colour(place));
-                if typing {
-                    return Then::Type(true);
-                }
             }
-            WM_COMMAND if l == self.edit.0 as isize => match (w >> 16) as u32 {
-                EN_CHANGE => self.typed(),
-                EN_SETFOCUS => self.in_colour(),
-                _ => {}
-            },
             WM_MOUSEMOVE => self.moved(at),
             WM_MOUSELEAVE => {
                 self.tracked = false;
                 self.board.pointer = None;
                 self.redraw();
             }
-            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => return self.pressed(at),
-            WM_LBUTTONUP => return self.let_go(at),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => self.pressed(at),
+            WM_LBUTTONUP => self.let_go(at),
             WM_CAPTURECHANGED => {
                 self.board.press = None;
                 self.redraw();
@@ -754,6 +185,7 @@ impl State {
                 self.scroll_to(self.board.scroll - notches * WHEEL_STEP);
             }
             WM_KEYDOWN => return self.key(VIRTUAL_KEY(w as u16)),
+            WM_CHAR => self.type_in(char::from_u32(w as u32)),
             _ => return Then::Default,
         }
         Then::Done
@@ -763,10 +195,14 @@ impl State {
         let mut then = Then::Done;
         while let Ok(news) = self.news.try_recv() {
             match news {
-                News::Settings(settings) => self.board.settings = *settings,
-                News::Update(update) => self.board.update = update,
+                News::Settings(settings) => {
+                    self.board.settings = *settings;
+                    self.recolour();
+                }
+                News::Update(update) => self.board.facts.update = update,
+                News::Wallpapers(all) => self.board.set_wallpapers(all),
                 News::Reported(file) => {
-                    self.board.reporting = false;
+                    self.board.facts.reporting = false;
                     match file {
                         Some(file) => (self.ask)(Ask::Locate(file.to_string_lossy().into())),
                         None => then = Then::NoReport,
@@ -774,8 +210,43 @@ impl State {
                 }
             }
         }
+        self.board.take_images();
         self.redraw();
         then
+    }
+
+    fn recolour(&mut self) {
+        let dark = self.board.dark();
+        self.board.recolour();
+        if dark != self.board.dark() {
+            dress(self.hwnd, self.board.dark());
+        }
+        self.board
+            .set_glass(look::transparency() && has_acrylic(self.hwnd));
+        self.redraw();
+    }
+
+    /// On a thread of its own, as reading a large picture takes a moment.
+    fn read_wallpapers(&self) {
+        let monitor = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
+        let info = match monitor_info(monitor) {
+            Ok(info) => info,
+            Err(e) => return log::warn(format!("no wallpaper for the settings: {e}")),
+        };
+        let monitor = Rect::from(info.rcMonitor);
+        let (tell, call) = (self.tell.clone(), window::caller(self.hwnd, NEWS));
+        std::thread::spawn(move || {
+            let started = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            if started.is_err() {
+                return log::warn(format!("no wallpaper for the settings: {started:?}"));
+            }
+            if tell
+                .send(News::Wallpapers(preview::wallpapers(monitor)))
+                .is_ok()
+            {
+                call();
+            }
+        });
     }
 
     fn paint(&mut self) {
@@ -793,63 +264,6 @@ impl State {
             }
             let _ = EndPaint(self.hwnd, &paint);
         }
-        self.place_edit();
-    }
-
-    // ---- the colour's box ---------------------------------------------------------------------------
-
-    fn is_colour(&self, place: usize) -> bool {
-        let card = self.board.card(place);
-        card.is_some_and(|c| c.control == Control::Colour)
-    }
-
-    fn set_font(&mut self) {
-        let before = std::mem::replace(&mut self.font, font(TEXT * self.scale, FW_NORMAL.0 as i32));
-        let font = WPARAM(self.font.0 as usize);
-        unsafe { SendMessageW(self.edit, WM_SETFONT, font, LPARAM(1)) };
-        delete(HGDIOBJ(before.0));
-    }
-
-    /// The box follows the page.
-    fn place_edit(&self) {
-        let Some(area) = self.board.colour_at else {
-            let _ = unsafe { ShowWindow(self.edit, SW_HIDE) };
-            return;
-        };
-        // One line of text in the middle of the frame that is drawn around it.
-        let line = self.board.painter.line("#", plain(TEXT));
-        let height = line.map_or(TEXT * 1.4, |t| t.height);
-        let at = area.middle(area.w - 2.0 * FIELD_PADDING, height);
-        let px = |dip: f32| (dip * self.scale).round() as i32;
-        let (x, y, w, h) = (px(at.x), px(at.y), px(at.w), px(at.h));
-        let flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW;
-        if let Err(e) = unsafe { SetWindowPos(self.edit, None, x, y, w, h, flags) } {
-            log::debug(format!("the colour's box stays where it was: {e}"));
-        }
-    }
-
-    fn typed(&mut self) {
-        let mut text = [0u16; 64];
-        let length = unsafe { GetWindowTextW(self.edit, &mut text) } as usize;
-        let colour = pages::colour(&String::from_utf16_lossy(&text[..length]));
-        self.board.wrong_colour = colour.is_none();
-        // Saved as soon as it is right, so that closing the window loses nothing.
-        if let Some(colour) = colour
-            && colour.text() != self.board.settings.accent.as_deref()
-        {
-            self.set(ACCENT_PATH, colour);
-        }
-        self.redraw();
-    }
-
-    /// The user clicked into it.
-    fn in_colour(&mut self) {
-        let blocks = self.board.blocks();
-        let colour = |b: &Block| matches!(b, Block::Card(c) if c.control == Control::Colour);
-        if let Some(place) = blocks.iter().position(colour) {
-            self.board.focus = Focus::Card(place);
-        }
-        self.redraw();
     }
 
     // ---- the mouse ----------------------------------------------------------------------------------
@@ -865,7 +279,7 @@ impl State {
             self.tracked = unsafe { TrackMouseEvent(&mut track) }.is_ok();
         }
         let before = self.board.pointer.replace(at);
-        let part = |at| self.part_at(at).map(|(part, _)| part);
+        let part = |at| self.board.part_at(at).map(|(part, _)| part);
         let changed = before.and_then(part) != part(at);
         match &self.board.press {
             Some(Press {
@@ -874,33 +288,33 @@ impl State {
                 ..
             }) => self.drag_page(at.1 - grip),
             Some(Press {
-                part: Part::Card(place),
+                part: Part::Knob(place, _),
                 value: Some(_),
                 ..
-            }) => self.drag_number(*place, at.0),
+            }) => self.drag_knob(*place, at.0),
             _ if changed => self.redraw(),
             _ => {}
         }
     }
 
-    fn pressed(&mut self, at: (f32, f32)) -> Then {
+    fn pressed(&mut self, at: (f32, f32)) {
         self.board.focus_shown = false;
-        let Some((part, area)) = self.part_at(at) else {
-            self.redraw();
-            return Then::Type(false);
+        self.board.typed = None;
+        self.redraw();
+        let Some((part, area)) = self.board.part_at(at) else {
+            return;
         };
-        if !matches!(part, Part::Card(place) if self.is_colour(place)) {
-            unsafe { SetCapture(self.hwnd) };
-        }
+        unsafe { SetCapture(self.hwnd) };
         let mut press = Press {
             part,
             value: None,
+            colour: None,
             grip: 0.0,
         };
         match part {
             Part::Nav(page) => self.turn_to(page),
             Part::Scroll => {
-                let thumb = self.board.thumb(self.board.content).unwrap_or(area);
+                let thumb = self.board.thumb(self.board.content()).unwrap_or(area);
                 // Beside the thumb it jumps there, held by its middle.
                 press.grip = if (thumb.y..thumb.bottom()).contains(&at.1) {
                     at.1 - thumb.y
@@ -909,72 +323,100 @@ impl State {
                 };
                 let top = at.1 - press.grip;
                 self.board.press = Some(press);
-                self.drag_page(top);
-                return Then::Done;
+                return self.drag_page(top);
             }
-            Part::Card(place) => {
-                self.board.focus = Focus::Card(place);
-                if self.is_colour(place) {
-                    // Beside the text, but still the box.
-                    self.redraw();
-                    return Then::Type(true);
+            Part::Knob(place, _) => {
+                self.board.focus = Focus::Knob(place);
+                match self.board.usable(place) {
+                    Some(Control::Number { value, .. }) => press.value = Some(value),
+                    Some(Control::Strip(strip, colour)) => {
+                        press.value = Some(strip.share(colour).into());
+                        press.colour = Some(colour);
+                    }
+                    _ => {}
                 }
-                if let Some(Control::Number { value, .. }) =
-                    self.board.card(place).map(|c| c.control)
-                {
-                    press.value = Some(value);
-                    self.board.press = Some(press);
-                    self.drag_number(place, at.0);
-                    return Then::Type(false);
+                let slides = press.value.is_some();
+                self.board.press = Some(press);
+                if slides {
+                    self.drag_knob(place, at.0);
                 }
+                return;
             }
         }
         self.board.press = Some(press);
-        self.redraw();
-        Then::Type(false)
     }
 
-    fn let_go(&mut self, at: (f32, f32)) -> Then {
+    fn let_go(&mut self, at: (f32, f32)) {
         let Some(press) = self.board.press.take() else {
-            return Then::Done;
+            return;
         };
         if let Err(e) = unsafe { ReleaseCapture() } {
             log::debug(format!("letting go of the pointer: {e}"));
         }
         self.redraw();
-        let same = self.part_at(at).is_some_and(|(part, _)| part == press.part);
-        match press.part {
-            Part::Card(place) if same && press.value.is_none() => self.use_card(place),
-            _ => Then::Done,
+        let part = self.board.part_at(at).map(|(part, _)| part);
+        if let Part::Knob(place, piece) = press.part
+            && part == Some(press.part)
+            && press.value.is_none()
+        {
+            self.use_knob(place, piece);
         }
     }
 
     fn drag_page(&mut self, top: f32) {
-        if let Some(thumb) = self.board.thumb(self.board.content) {
-            let way = (self.board.size.1 - thumb.h).max(1.0);
-            self.scroll_to(top / way * self.board.most_scroll());
+        if let Some(thumb) = self.board.thumb(self.board.content()) {
+            let view = self.board.view();
+            let way = (view.h - thumb.h).max(1.0);
+            self.scroll_to((top - view.y) / way * self.board.most_scroll());
         }
     }
 
-    fn drag_number(&mut self, place: usize, x: f32) {
-        let Some(area) = self.area_of(Part::Card(place)) else {
+    fn drag_knob(&mut self, place: Place, x: f32) {
+        let Some(area) = self.board.area_of(Part::Knob(place, 0)) else {
             return;
         };
-        let share = (x - area.x - THUMB / 2.0) / (area.w - THUMB);
-        if let Some(Control::Number { range, .. }) = self.board.card(place).map(|c| c.control) {
-            let value = range.0 + f64::from(share.clamp(0.0, 1.0)) * (range.1 - range.0);
-            self.set_number(place, value);
+        let share = ((x - area.x - THUMB / 2.0) / (area.w - THUMB)).clamp(0.0, 1.0);
+        match self.board.usable(place) {
+            Some(Control::Number { range, .. }) => {
+                let value = range.0 + f64::from(share) * (range.1 - range.0);
+                self.set_number(place, value);
+            }
+            Some(Control::Strip(..)) => self.set_strip(place, share),
+            _ => {}
+        }
+    }
+
+    fn set_strip(&mut self, place: Place, share: f32) {
+        let Some(Control::Strip(strip, now)) = self.board.usable(place) else {
+            return;
+        };
+        let share = share.clamp(0.0, 1.0);
+        let mut from = now;
+        if let Some(press) = &mut self.board.press {
+            press.value = Some(share.into());
+            from = press.colour.unwrap_or(now);
+        }
+        let colour = strip.at(from, share);
+        if colour != now {
+            self.set_accent(Some(hex(colour)));
+        }
+        self.redraw();
+    }
+
+    fn set_accent(&self, colour: Option<String>) {
+        if colour != self.board.settings.accent {
+            self.set(ACCENT_PATH, colour);
         }
     }
 
     /// To the nearest step.
-    fn set_number(&mut self, place: usize, value: f64) {
+    fn set_number(&mut self, place: Place, value: f64) {
         let Some(Control::Number {
             path,
             value: now,
             range,
             step,
-        }) = self.board.card(place).map(|c| c.control)
+        }) = self.board.usable(place)
         else {
             return;
         };
@@ -1001,6 +443,7 @@ impl State {
 
     fn turn_to(&mut self, page: usize) {
         self.board.focus = Focus::Nav;
+        self.board.typed = None;
         if self.board.page != page {
             self.board.page = page;
             self.board.scroll = 0.0;
@@ -1010,25 +453,36 @@ impl State {
 
     // ---- what controls do ---------------------------------------------------------------------------
 
-    fn use_card(&mut self, place: usize) -> Then {
-        let Some(card) = self.board.card(place).filter(|c| c.on) else {
-            return Then::Done;
-        };
-        if self.board.waits(&card.control) {
-            return Then::Done;
-        }
-        match card.control {
-            Control::Choice(..) => {
-                if let Some(area) = self.area_of(Part::Card(place)) {
-                    return Then::Choose(place, area);
+    fn use_knob(&mut self, place: Place, piece: usize) {
+        match self.board.usable(place) {
+            Some(Control::Choice(path, now, all)) => {
+                if let Some((value, _)) = all.get(piece).filter(|(value, _)| *value != now) {
+                    self.set(path, *value);
                 }
             }
-            Control::Switch(path, on) => self.set(path, !on),
-            Control::Widget(widget, on) => (self.ask)(Ask::Widget(widget.kind(), !on)),
-            Control::Button(_, does) => self.act(does),
-            Control::Number { .. } | Control::Colour => {}
+            Some(Control::Styles(now)) => {
+                if let Some((style, _)) = STYLES.get(piece).filter(|(style, _)| *style != now) {
+                    self.set(STYLE_PATH, *style);
+                }
+            }
+            Some(Control::Accents(_)) => {
+                self.board.facts.own_accent = piece > ACCENTS.len();
+                match piece.checked_sub(1) {
+                    None => self.set_accent(None),
+                    // The last one only shows what a colour is made with.
+                    Some(i) => {
+                        if let Some(colour) = ACCENTS.get(i) {
+                            self.set_accent(Some((*colour).into()));
+                        }
+                    }
+                }
+                self.redraw();
+            }
+            Some(Control::Switch(path, on)) => self.set(path, !on),
+            Some(Control::Widget(widget, on)) => (self.ask)(Ask::Widget(widget.kind(), !on)),
+            Some(Control::Button(_, does)) => self.act(does),
+            Some(Control::Number { .. } | Control::Strip(..) | Control::Hex(_)) | None => {}
         }
-        Then::Done
     }
 
     fn act(&mut self, does: Does) {
@@ -1037,7 +491,7 @@ impl State {
             Does::Folder(path) => (self.ask)(Ask::Open(path.to_string_lossy().into())),
             Does::Quit => (self.ask)(Ask::Quit),
             Does::Report => {
-                self.board.reporting = true;
+                self.board.facts.reporting = true;
                 let tell = self.tell.clone();
                 let call = window::caller(self.hwnd, NEWS);
                 std::thread::spawn(move || {
@@ -1053,108 +507,126 @@ impl State {
     // ---- the keyboard -------------------------------------------------------------------------------
 
     fn key(&mut self, key: VIRTUAL_KEY) -> Then {
-        let shift = unsafe { GetKeyState(VK_SHIFT.0.into()) } < 0;
+        let down = |key: VIRTUAL_KEY| unsafe { GetKeyState(key.0.into()) } < 0;
         self.board.focus_shown = true;
+        let page = self.board.view().h;
         match (key, self.board.focus) {
-            (VK_TAB, _) => return self.next_focus(!shift),
-            (VK_PRIOR, _) => self.scroll_to(self.board.scroll - self.board.size.1),
-            (VK_NEXT, _) => self.scroll_to(self.board.scroll + self.board.size.1),
-            (VK_HOME, Focus::Card(_)) => self.scroll_to(0.0),
-            (VK_END, Focus::Card(_)) => self.scroll_to(self.board.most_scroll()),
+            (VK_TAB, _) => self.next_focus(!down(VK_SHIFT)),
+            (VK_PRIOR, _) => self.scroll_to(self.board.scroll - page),
+            (VK_NEXT, _) => self.scroll_to(self.board.scroll + page),
+            (VK_HOME, Focus::Knob(_)) => self.scroll_to(0.0),
+            (VK_END, Focus::Knob(_)) => self.scroll_to(self.board.most_scroll()),
             (VK_HOME, Focus::Nav) => self.turn_to(0),
             (VK_END, Focus::Nav) => self.turn_to(PAGES.len() - 1),
             (VK_UP, Focus::Nav) => self.turn_to(self.board.page.saturating_sub(1)),
             (VK_DOWN, Focus::Nav) => self.turn_to((self.board.page + 1).min(PAGES.len() - 1)),
-            (VK_SPACE | VK_RETURN, Focus::Card(place)) => {
-                self.redraw();
-                return self.use_card(place);
-            }
-            (VK_LEFT | VK_DOWN, Focus::Card(place)) => self.nudge(place, key == VK_DOWN, false),
-            (VK_RIGHT | VK_UP, Focus::Card(place)) => self.nudge(place, key == VK_UP, true),
+            (VK_SPACE | VK_RETURN, Focus::Knob(place)) => match self.board.usable(place) {
+                Some(Control::Choice(..) | Control::Styles(_) | Control::Accents(_)) => {}
+                Some(Control::Hex(_)) => self.board.typed = None,
+                _ => self.use_knob(place, 0),
+            },
+            (VK_LEFT | VK_UP, Focus::Knob(place)) => self.nudge(place, key == VK_UP, -1),
+            (VK_RIGHT | VK_DOWN, Focus::Knob(place)) => self.nudge(place, key == VK_DOWN, 1),
+            (VK_V, Focus::Knob(place)) if down(VK_CONTROL) => self.paste(place),
             _ => return Then::Default,
         }
         self.redraw();
         Then::Done
     }
 
-    /// The arrows move a slider by a step; up and down go through a choice.
-    fn nudge(&mut self, place: usize, upright: bool, more: bool) {
-        match self.board.card(place).filter(|c| c.on).map(|c| c.control) {
+    /// The arrows go through what there is to choose from, and move a slider: up is more there, and right is too.
+    fn nudge(&mut self, place: Place, upright: bool, way: isize) {
+        let next = |at: usize, count: usize| at.saturating_add_signed(way).min(count - 1);
+        let more = if upright { -way } else { way };
+        match self.board.usable(place) {
             Some(Control::Number { value, step, .. }) => {
-                self.set_number(place, if more { value + step } else { value - step });
+                self.set_number(place, value + step * more as f64);
             }
-            Some(Control::Choice(path, now, all)) if upright => {
+            Some(Control::Strip(strip, colour)) => {
+                self.set_strip(place, strip.share(colour) + STRIP_STEP * more as f32);
+            }
+            Some(Control::Choice(_, now, all)) => {
                 let at = all.iter().position(|(v, _)| *v == now).unwrap_or(0);
-                let to = if more {
-                    at.checked_sub(1)
-                } else {
-                    Some(at + 1)
-                };
-                if let Some((value, _)) = to.and_then(|to| all.get(to)) {
-                    self.set(path, *value);
-                }
+                self.use_knob(place, next(at, all.len()));
             }
+            Some(Control::Styles(now)) => {
+                let at = STYLES.iter().position(|(v, _)| *v == now).unwrap_or(0);
+                self.use_knob(place, next(at, STYLES.len()));
+            }
+            Some(Control::Accents(at)) => self.use_knob(place, next(at, ACCENTS.len() + 2)),
             _ => {}
         }
     }
 
-    /// The next thing that can be used, round and round: the list of pages, then the cards.
-    fn next_focus(&mut self, forward: bool) -> Then {
-        let mut all = vec![Focus::Nav];
-        for (place, block) in self.board.blocks().iter().enumerate() {
-            if let Block::Card(card) = block
-                && card.on
-                && !self.board.waits(&card.control)
-            {
-                all.push(Focus::Card(place));
-            }
+    /// A character for the box with the colour.
+    fn type_in(&mut self, typed: Option<char>) {
+        const BACK: char = '\u{8}';
+        let (Focus::Knob(place), Some(typed)) = (self.board.focus, typed) else {
+            return;
+        };
+        let Some(Control::Hex(now)) = self.board.usable(place) else {
+            return;
+        };
+        let before = self.board.typed.take();
+        let mut digits = match (before, typed) {
+            (Some(digits), _) => digits,
+            (None, BACK) => hex(now).split_off(1),
+            (None, _) => String::new(),
+        };
+        if typed == BACK {
+            digits.pop();
+        } else if typed.is_ascii_hexdigit() && digits.len() < COLOUR_DIGITS {
+            digits.push(typed.to_ascii_uppercase());
         }
+        self.take_digits(digits);
+    }
+
+    fn paste(&mut self, place: Place) {
+        if !matches!(self.board.usable(place), Some(Control::Hex(_))) {
+            return;
+        }
+        let text = shell::pasted_text(self.hwnd).unwrap_or_default();
+        if let Some(colour) = pages::colour(&text) {
+            self.take_digits(colour.to_ascii_uppercase().split_off(1));
+        }
+    }
+
+    /// Saved as soon as it is a colour.
+    fn take_digits(&mut self, digits: String) {
+        if let Some(colour) = pages::colour(&digits) {
+            self.board.facts.own_accent = true;
+            self.set_accent(Some(colour));
+        }
+        self.board.typed = Some(digits);
+        self.redraw();
+    }
+
+    /// The next thing that can be used, round and round: the list of pages, then the page's controls.
+    fn next_focus(&mut self, forward: bool) {
+        self.board.typed = None;
+        let places = self.board.places().into_iter().map(Focus::Knob);
+        let all: Vec<_> = std::iter::once(Focus::Nav).chain(places).collect();
         let count = all.len();
         let at = all.iter().position(|f| *f == self.board.focus).unwrap_or(0);
         let to = all[(at + if forward { 1 } else { count - 1 }) % count];
         self.board.focus = to;
-        self.redraw();
-        let Focus::Card(place) = to else {
-            return Then::Type(false);
-        };
-        self.bring_up(place);
-        Then::Type(self.is_colour(place))
+        if let Focus::Knob(place) = to {
+            self.bring_up(place);
+        }
     }
 
-    /// Scrolls until the card can be seen. One far away has no place yet, so the page is drawn at its ends first.
-    fn bring_up(&mut self, place: usize) {
-        let (width, height) = self.board.size;
-        let px = |dip: f32| (dip * self.scale).round() as i32;
-        let place_of = |board: &Board| {
-            let mut spots = board.spots.iter();
-            let spot = spots.find(|s| s.part == Part::Card(place));
-            spot.map(|s| s.area)
+    /// Scrolls until the control can be seen, with some of what is around it.
+    fn bring_up(&mut self, place: Place) {
+        const ROOM: f32 = 40.0;
+        let Some(area) = self.board.area_of(Part::Knob(place, 0)) else {
+            return;
         };
-        let mut at = self.board.scroll;
-        loop {
-            if let Some(area) = place_of(&self.board) {
-                let (top, bottom) = (area.y - PAGE_PADDING, area.bottom() + PAGE_PADDING);
-                if top < 0.0 {
-                    at += top;
-                } else if bottom > height {
-                    at += bottom - height;
-                }
-                return self.scroll_to(at);
-            }
-            // Down a window at a time, then from the top.
-            let next = if at >= self.board.most_scroll() {
-                0.0
-            } else {
-                at + height / 2.0
-            };
-            if next == 0.0 && at == 0.0 {
-                return;
-            }
-            at = next.min(self.board.most_scroll());
-            self.board.scroll = at;
-            if let Err(e) = self.board.render(px(width), px(height), self.scale) {
-                return log::error(format!("drawing the settings failed: {e}"));
-            }
+        let view = self.board.view();
+        let (above, below) = (area.y - ROOM - view.y, area.bottom() + ROOM - view.bottom());
+        if above < 0.0 {
+            self.scroll_to(self.board.scroll + above);
+        } else if below > 0.0 {
+            self.scroll_to(self.board.scroll + below);
         }
     }
 }
@@ -1176,17 +648,33 @@ fn blit(dc: HDC, width: i32, height: i32, pixels: &[u32]) {
     unsafe { SetDIBitsToDevice(dc, 0, 0, w, h, 0, 0, 0, h, from, &info, DIB_RGB_COLORS) };
 }
 
-/// The title bar's colour, and the box's.
-fn dress(hwnd: HWND, colours: &Colours) {
-    let dark = BOOL::from(colours.dark);
-    let value = (&raw const dark).cast();
-    let done = unsafe { DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, value, 4) };
-    if let Err(e) = done {
-        log::debug(format!("the settings' title bar stays light: {e}"));
-    }
-    let inks = Inks::new(colours.ink, colours.field, colours.accent);
-    if let Some(before) = INKS.replace(Some(inks)) {
-        before.free();
+/// Whether Windows puts its acrylic behind the window, which it does from 11 22H2 on.
+fn has_acrylic(hwnd: HWND) -> bool {
+    let mut kind = DWM_SYSTEMBACKDROP_TYPE::default();
+    let size = size_of_val(&kind) as u32;
+    let to = (&raw mut kind).cast();
+    let read = unsafe { DwmGetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, to, size) };
+    read.is_ok() && kind == DWMSBT_TRANSIENTWINDOW
+}
+
+/// Glass all over, with Windows' buttons in the theme's colour.
+fn dress(hwnd: HWND, dark: bool) {
+    let set = |what: DWMWINDOWATTRIBUTE, value: i32| {
+        let value = (&raw const value).cast();
+        if let Err(e) = unsafe { DwmSetWindowAttribute(hwnd, what, value, 4) } {
+            log::debug(format!("the settings window goes without {what:?}: {e}"));
+        }
+    };
+    set(DWMWA_USE_IMMERSIVE_DARK_MODE, dark.into());
+    set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW.0);
+    let all = MARGINS {
+        cxLeftWidth: -1,
+        cxRightWidth: -1,
+        cyTopHeight: -1,
+        cyBottomHeight: -1,
+    };
+    if let Err(e) = unsafe { DwmExtendFrameIntoClientArea(hwnd, &all) } {
+        log::warn(format!("the settings window has no glass: {e}"));
     }
 }
 
@@ -1194,10 +682,36 @@ fn dress(hwnd: HWND, colours: &Colours) {
 
 unsafe extern "system" fn procedure(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let default = || unsafe { DefWindowProcW(hwnd, id, w, l) };
+    // Windows' own buttons lie in the glass at the top.
+    let mut answer = LRESULT(0);
+    if unsafe { DwmDefWindowProc(hwnd, id, w, l, &mut answer) }.as_bool() {
+        return answer;
+    }
     match id {
-        WM_CTLCOLOREDIT if let Some(inks) = INKS.get() => return inks.apply(HDC(w.0 as _)),
         // Everything is painted over anyway.
         WM_ERASEBKGND => return LRESULT(1),
+        // The page reaches up to the window's top; the other sides keep the frame that it is resized with.
+        WM_NCCALCSIZE if w.0 != 0 => {
+            let size = unsafe { &mut *(l.0 as *mut NCCALCSIZE_PARAMS) };
+            let top = size.rgrc[0].top;
+            let answer = default();
+            size.rgrc[0].top = top;
+            if unsafe { IsZoomed(hwnd) }.as_bool() {
+                // That much lies outside the screen.
+                size.rgrc[0].top += frame(hwnd);
+            }
+            return answer;
+        }
+        WM_NCHITTEST => {
+            let answer = default();
+            return if answer.0 as u32 == HTCLIENT {
+                LRESULT(in_frame(hwnd, l.0) as isize)
+            } else {
+                answer
+            };
+        }
+        // The glass stays glass while another window is in front.
+        WM_NCACTIVATE => return unsafe { DefWindowProcW(hwnd, id, WPARAM(1), l) },
         WM_GETMINMAXINFO => {
             let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
             let info = unsafe { &mut *(l.0 as *mut MINMAXINFO) };
@@ -1223,8 +737,30 @@ unsafe extern "system" fn procedure(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM) -
     LRESULT(0)
 }
 
-fn with<T>(look: impl FnOnce(&mut State) -> T) -> Option<T> {
-    STATE.with_borrow_mut(|state| state.as_mut().map(look))
+/// How thick the frame is with which a window is resized.
+fn frame(hwnd: HWND) -> i32 {
+    unsafe {
+        let dpi = GetDpiForWindow(hwnd);
+        GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+    }
+}
+
+/// What the window's top is for, where Windows would have had its title bar.
+fn in_frame(hwnd: HWND, at: isize) -> u32 {
+    let mut window = RECT::default();
+    if let Err(e) = unsafe { GetWindowRect(hwnd, &mut window) } {
+        log::debug(format!("the settings window has no place: {e}"));
+        return HTCLIENT;
+    }
+    let below = i32::from((at >> 16) as i16) - window.top;
+    let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
+    if below < frame(hwnd) && !unsafe { IsZoomed(hwnd) }.as_bool() {
+        HTTOP
+    } else if below < (CAPTION * scale) as i32 {
+        HTCAPTION
+    } else {
+        HTCLIENT
+    }
 }
 
 /// Does what shows windows or sends messages, with nothing borrowed.
@@ -1243,82 +779,19 @@ fn finish(hwnd: HWND, then: Then) {
                 w!("문제 보고 파일을 만들지 못했어요. 로그 폴더를 열어 파일을 직접 보내 주세요.");
             unsafe { MessageBoxW(hwnd, text, w!("GlassDock"), MB_ICONWARNING) };
         }
-        Then::Type(typing) => {
-            let Some(edit) = with(|s| s.edit) else { return };
-            let to = if typing { edit } else { hwnd };
-            unsafe {
-                if GetFocus() != to
-                    && let Err(e) = SetFocus(to)
-                {
-                    log::debug(format!("the keyboard stays where it is: {e}"));
-                }
-            }
-        }
-        Then::Choose(place, area) => {
-            if let Err(e) = choose(hwnd, place, area) {
-                log::error(format!("a menu of the settings failed: {e}"));
-            }
-        }
     }
 }
 
-fn choose(hwnd: HWND, place: usize, area: Area) -> Result<()> {
-    let found = with(|s| (s.board.card(place), s.scale, s.board.colours.dark));
-    let Some((Some(card), scale, dark)) = found else {
-        return Ok(());
+fn monitor_info(monitor: HMONITOR) -> Result<MONITORINFO> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
     };
-    let Control::Choice(path, now, all) = card.control else {
-        return Ok(());
-    };
-    let px = |dip: f32| (dip * scale).round() as i32;
-    let mut corner = POINT {
-        x: px(area.x),
-        y: px(area.y),
-    };
-    if !unsafe { ClientToScreen(hwnd, &mut corner) }.as_bool() {
-        return Err(Error::from_win32());
-    }
-    let at = Rect {
-        left: corner.x,
-        top: corner.y,
-        right: corner.x + px(area.w),
-        bottom: corner.y + px(area.h),
-    };
-    let entry = |(value, name): &(&'static str, &str)| {
-        Entry::new(*name, Value::from(*value)).checked(*value == now)
-    };
-    let entries = all.iter().map(entry).collect();
-    if let Some(value) = menu::show(hwnd, entries, Anchor::Tile(at, Edge::Top), dark)? {
-        with(|s| s.set(path, value));
-    }
-    Ok(())
+    unsafe { GetMonitorInfoW(monitor, &mut info) }.ok()?;
+    Ok(info)
 }
 
-/// Keys that the box for the colour would keep to itself.
-fn leaves_edit(message: &MSG) -> bool {
-    if message.message != WM_KEYDOWN && message.message != WM_CHAR {
-        return false;
-    }
-    if with(|s| s.edit != message.hwnd).unwrap_or(true) {
-        return false;
-    }
-    match VIRTUAL_KEY(message.wParam.0 as u16) {
-        VK_TAB => {
-            if message.message == WM_KEYDOWN
-                && let Some(then) = with(|s| s.key(VK_TAB))
-            {
-                let window = with(|s| s.hwnd).unwrap_or_default();
-                finish(window, then);
-            }
-            true
-        }
-        // It would only beep.
-        VK_RETURN | VK_ESCAPE => true,
-        _ => false,
-    }
-}
-
-fn create(board: &Board) -> Result<(HWND, HWND, f32)> {
+fn create(dark: bool) -> Result<(HWND, f32)> {
     unsafe {
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = WNDCLASSW {
@@ -1337,11 +810,7 @@ fn create(board: &Board) -> Result<(HWND, HWND, f32)> {
         let mut at = POINT::default();
         GetCursorPos(&mut at)?;
         let monitor = MonitorFromPoint(at, MONITOR_DEFAULTTOPRIMARY);
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        GetMonitorInfoW(monitor, &mut info).ok()?;
+        let info = monitor_info(monitor)?;
         let (mut dpi, mut other) = (0, 0);
         GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut other)?;
         let scale = dpi as f32 / 96.0;
@@ -1349,13 +818,14 @@ fn create(board: &Board) -> Result<(HWND, HWND, f32)> {
         let (wide, high) = (room.right - room.left, room.bottom - room.top);
         let w = ((SIZE.0 * scale) as i32).min(wide);
         let h = ((SIZE.1 * scale) as i32).min(high);
+        let (x, y) = (room.left + (wide - w) / 2, room.top + (high - h) / 2);
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
             TITLE,
-            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-            room.left + (wide - w) / 2,
-            room.top + (high - h) / 2,
+            WS_OVERLAPPEDWINDOW,
+            x,
+            y,
             w,
             h,
             None,
@@ -1363,26 +833,11 @@ fn create(board: &Board) -> Result<(HWND, HWND, f32)> {
             instance,
             None,
         )?;
-        dress(hwnd, &board.colours);
-        let text = board.settings.accent.clone().unwrap_or_default();
-        let edit = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            w!("EDIT"),
-            &HSTRING::from(text),
-            WS_CHILD | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
-            0,
-            0,
-            0,
-            0,
-            hwnd,
-            None,
-            instance,
-            None,
-        )?;
-        if let Err(e) = SetWindowTheme(edit, w!(""), w!("")) {
-            log::debug(format!("the colour's box keeps its theme: {e}"));
-        }
-        Ok((hwnd, edit, scale))
+        dress(hwnd, dark);
+        // Only now does the page reach into the title bar.
+        let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        SetWindowPos(hwnd, None, 0, 0, 0, 0, flags)?;
+        Ok((hwnd, scale))
     }
 }
 
@@ -1394,19 +849,20 @@ fn show(
     news: Receiver<News>,
     ready: Sender<isize>,
 ) -> Result<()> {
-    let (hwnd, edit, scale) = create(&board)?;
+    let (hwnd, scale) = create(board.dark())?;
     let mut state = State {
         board,
         hwnd,
-        edit,
-        font: HFONT::default(),
         scale,
         ask,
         tell,
         news,
         tracked: false,
     };
-    state.set_font();
+    let images = Images::new(window::caller(hwnd, NEWS));
+    state.board.set_images(images);
+    state.recolour();
+    state.read_wallpapers();
     STATE.set(Some(state));
     // The dock waits for this, and then brings the window to the front.
     if ready.send(hwnd.0 as isize).is_err() {
@@ -1416,60 +872,32 @@ fn show(
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
-            if leaves_edit(&message) {
-                continue;
-            }
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }
     }
-    if let Some(state) = STATE.take() {
-        delete(HGDIOBJ(state.font.0));
-    }
-    if let Some(inks) = INKS.take() {
-        inks.free();
-    }
+    STATE.set(None);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pages::Block;
+    use crate::paint::Area;
     use crate::settings::parse;
-
-    fn board(json: &str) -> Board {
-        Board::new(parse(json), UpdateCard::default()).unwrap()
-    }
-
-    #[test]
-    fn every_page_draws_and_what_is_off_cannot_be_used() {
-        let mut board = board("{}");
-        for page in 0..PAGES.len() {
-            board.turn_to(page, 0.0, page % 2 == 0);
-            board.render(820, 6000, 1.0).unwrap();
-            let blocks = board.blocks();
-            assert!(board.content < 6000.0);
-            for (place, block) in blocks.iter().enumerate() {
-                let Block::Card(card) = block else { continue };
-                let there = board.spots.iter().any(|s| s.part == Part::Card(place));
-                assert_eq!(there, card.on, "{}", card.title);
-            }
-        }
-    }
 
     /// The window exists but is never shown.
     fn hidden(json: &str, page: usize) -> (State, Receiver<Ask>) {
-        let mut board = board(json);
+        let mut board = Board::new(parse(json), UpdateCard::default()).unwrap();
         board.turn_to(page, 0.0, true);
-        let (hwnd, edit, _) = create(&board).unwrap();
-        board.render(820, 600, 1.0).unwrap();
+        let (hwnd, _) = create(true).unwrap();
+        board.render(980, 770, 1.0).unwrap();
         let (ask, asks) = channel();
         let (tell, news) = channel();
         let state = State {
             board,
             hwnd,
-            edit,
-            font: HFONT::default(),
             scale: 1.0,
             ask: Box::new(move |a| ask.send(a).unwrap()),
             tell,
@@ -1479,16 +907,22 @@ mod tests {
         (state, asks)
     }
 
-    fn place(state: &State, title: &str) -> usize {
+    fn place(state: &State, title: &str, knob: usize) -> Place {
         let blocks = state.board.blocks();
         let card = |b: &Block| matches!(b, Block::Card(c) if c.title == title);
-        blocks.iter().position(card).unwrap()
+        let row = blocks.iter().position(card).unwrap();
+        Place { row, knob }
     }
 
-    fn click(state: &mut State, (x, y): (f32, f32)) -> Then {
+    fn middle(state: &State, part: Part) -> (f32, f32) {
+        let a = state.board.area_of(part).unwrap();
+        (a.x + a.w / 2.0, a.y + a.h / 2.0)
+    }
+
+    fn click(state: &mut State, (x, y): (f32, f32)) {
         let at = (y as isize) << 16 | x as isize;
         state.on(WM_LBUTTONDOWN, 0, at);
-        state.on(WM_LBUTTONUP, 0, at)
+        state.on(WM_LBUTTONUP, 0, at);
     }
 
     fn asked(asks: &Receiver<Ask>) -> Vec<String> {
@@ -1499,14 +933,13 @@ mod tests {
         asks.try_iter().map(text).collect()
     }
 
+    const GROWS: &str = r#"{ "appearance": { "magnification": { "enabled": true } } }"#;
+
     #[test]
     fn clicks_and_keys_ask_the_dock_for_changes() {
-        let grows = r#"{ "appearance": { "magnification": { "enabled": true } } }"#;
-        let (mut state, asks) = hidden(grows, 0);
-        let area = |state: &State, title| state.area_of(Part::Card(place(state, title))).unwrap();
-        let middle = |a: Area| (a.x + a.w / 2.0, a.y + a.h / 2.0);
-
-        let at = middle(area(&state, "움직임 효과"));
+        let (mut state, asks) = hidden(GROWS, 0);
+        let moves = Part::Knob(place(&state, "움직임 효과", 0), 0);
+        let at = middle(&state, moves);
         click(&mut state, at);
         assert_eq!(asked(&asks), ["appearance.animations=false"]);
         // Pressed, but let go somewhere else.
@@ -1514,57 +947,97 @@ mod tests {
         state.on(WM_LBUTTONUP, 0, 0);
         assert!(asked(&asks).is_empty());
 
-        let slider = area(&state, "확대 정도");
+        let slider = Part::Knob(place(&state, "아이콘 확대", 0), 0);
+        let slider: Area = state.board.area_of(slider).unwrap();
         click(&mut state, (slider.right() - 1.0, slider.y + 5.0));
         assert_eq!(asked(&asks), ["appearance.magnification.maxScale=2"]);
         state.key(VK_LEFT);
         assert_eq!(asked(&asks), ["appearance.magnification.maxScale=1.4"]);
 
-        let style = middle(area(&state, "유리 스타일"));
-        assert!(matches!(click(&mut state, style), Then::Choose(0, _)));
-        state.key(VK_DOWN);
+        let styles = place(&state, "유리 스타일", 0);
+        let midnight = middle(&state, Part::Knob(styles, 3));
+        click(&mut state, midnight);
+        assert_eq!(asked(&asks), ["appearance.style=\"midnight\""]);
+        state.key(VK_RIGHT);
         assert_eq!(asked(&asks), ["appearance.style=\"frosted\""]);
+        // The one that is chosen already changes nothing.
+        let liquid = middle(&state, Part::Knob(styles, 0));
+        click(&mut state, liquid);
+        assert!(asked(&asks).is_empty());
 
-        // Round and round, stopping at the box for the colour.
+        // Round and round, through both controls of a row.
         state.turn_to(0);
-        let stops: Vec<bool> = (0..7)
-            .map(|_| matches!(state.key(VK_TAB), Then::Type(true)))
-            .collect();
-        assert_eq!(stops, [false, false, true, false, false, false, false]);
+        for _ in 0..7 {
+            state.key(VK_TAB);
+        }
         assert_eq!(state.board.focus, Focus::Nav);
-
-        unsafe { SetWindowTextW(state.edit, w!("3b82f6")) }.unwrap();
-        state.typed();
-        assert_eq!(asked(&asks), ["appearance.accentColor=\"#3b82f6\""]);
-        unsafe { SetWindowTextW(state.edit, w!("3b82")) }.unwrap();
-        state.typed();
-        assert!(state.board.wrong_colour && asked(&asks).is_empty());
     }
 
     #[test]
-    fn the_keyboard_brings_far_cards_into_view() {
+    fn an_accent_colour_is_picked_made_or_typed() {
+        let (mut state, asks) = hidden("{}", 0);
+        let dots = place(&state, "포인트 색", 0);
+        let dot = |state: &State, i| middle(state, Part::Knob(dots, i));
+        let at = dot(&state, 1);
+        click(&mut state, at);
+        let first = format!("{ACCENT_PATH}=\"{}\"", ACCENTS[0]);
+        assert_eq!(asked(&asks), [first.as_str()]);
+
+        // The last dot opens what a colour is made with, and changes nothing yet.
+        let at = dot(&state, ACCENTS.len() + 1);
+        click(&mut state, at);
+        assert!(asked(&asks).is_empty());
+        state.board.render(980, 770, 1.0).unwrap();
+        let hue = Part::Knob(place(&state, "직접 고르기", 0), 0);
+        let at = middle(&state, hue);
+        click(&mut state, at);
+        let made = asked(&asks);
+        assert!(
+            made.len() == 1 && made[0].starts_with(ACCENT_PATH),
+            "{made:?}"
+        );
+
+        state.board.focus = Focus::Knob(place(&state, "직접 고르기", 2));
+        for c in "#3b8x2f".chars() {
+            state.on(WM_CHAR, c as usize, 0);
+        }
+        assert!(asked(&asks).is_empty());
+        state.on(WM_CHAR, '6' as usize, 0);
+        assert_eq!(state.board.typed.as_deref(), Some("3B82F6"));
+        assert_eq!(asked(&asks), [format!("{ACCENT_PATH}=\"#3B82F6\"")]);
+        state.on(WM_CHAR, 8, 0);
+        assert_eq!(state.board.typed.as_deref(), Some("3B82F"));
+    }
+
+    #[test]
+    fn the_keyboard_brings_far_rows_into_view() {
         let (mut state, asks) = hidden("{}", 1);
-        let last = place(&state, "날짜도 보기");
-        while state.board.focus != Focus::Card(last) {
+        let last = place(&state, "날짜도 보기", 0);
+        while state.board.focus != Focus::Knob(last) {
             state.key(VK_TAB);
         }
-        state.board.render(820, 600, 1.0).unwrap();
-        let area = state.area_of(Part::Card(last)).unwrap();
-        assert!(area.y > 0.0 && area.bottom() < 600.0);
+        state.board.render(980, 770, 1.0).unwrap();
+        let area = state.board.area_of(Part::Knob(last, 0)).unwrap();
+        let view = state.board.view();
+        assert!(area.y > view.y && area.bottom() < view.bottom());
         state.key(VK_SPACE);
         assert_eq!(asked(&asks), ["clock.showDate=false"]);
     }
 
     #[test]
-    fn a_page_scrolls_no_further_than_its_end() {
-        let mut board = board("{}");
-        board.turn_to(1, 99_999.0, true);
-        board.render(820, 600, 1.0).unwrap();
-        assert!(board.scroll > 0.0 && (board.scroll - board.content + 600.0).abs() < 0.1);
-        let thumb = board.thumb(board.content).unwrap();
-        assert!((thumb.bottom() - 600.0).abs() < 0.01);
-        board.turn_to(2, 50.0, true);
-        board.render(820, 6000, 1.0).unwrap();
-        assert_eq!(board.scroll, 0.0);
+    fn the_page_reaches_into_the_title_bar() {
+        let (state, _asks) = hidden("{}", 0);
+        let (mut window, mut corner) = (RECT::default(), POINT::default());
+        unsafe {
+            GetWindowRect(state.hwnd, &mut window).unwrap();
+            assert!(ClientToScreen(state.hwnd, &mut corner).as_bool());
+        }
+        assert_eq!(corner.y, window.top);
+        let at = |x: i32, y: i32| {
+            ((window.top + y) as isize) << 16 | (window.left + x) as isize & 0xFFFF
+        };
+        assert_eq!(in_frame(state.hwnd, at(300, 1)), HTTOP);
+        assert_eq!(in_frame(state.hwnd, at(300, 30)), HTCAPTION);
+        assert_eq!(in_frame(state.hwnd, at(300, 400)), HTCLIENT);
     }
 }

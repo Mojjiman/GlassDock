@@ -268,6 +268,13 @@ const PIXELS: D2D1_PIXEL_FORMAT = D2D1_PIXEL_FORMAT {
     alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
 };
 
+/// A picture of any shape, premultiplied.
+pub struct Image {
+    pub pixels: Vec<u32>,
+    pub width: i32,
+    pub height: i32,
+}
+
 /// What a shape is filled with.
 #[derive(Clone, Copy)]
 pub enum Fill {
@@ -387,10 +394,32 @@ impl Page<'_> {
     }
 
     pub fn image(&self, icon: &Icon, area: Area, opacity: f32) -> Result<()> {
+        let size = (icon.size, icon.size);
+        self.pixels(&icon.pixels, size, area, None, opacity)
+    }
+
+    /// As much of the picture's middle as has the area's shape.
+    pub fn cover(&self, image: &Image, area: Area, opacity: f32) -> Result<()> {
+        let (w, h) = (image.width as f32, image.height as f32);
+        let share = (w / area.w).min(h / area.h);
+        let part = Area::new(0.0, 0.0, w, h).middle(area.w * share, area.h * share);
+        let size = (image.width, image.height);
+        self.pixels(&image.pixels, size, area, Some(part), opacity)
+    }
+
+    fn pixels(
+        &self,
+        pixels: &[u32],
+        (width, height): (i32, i32),
+        area: Area,
+        part: Option<Area>,
+        opacity: f32,
+    ) -> Result<()> {
         let size = D2D_SIZE_U {
-            width: icon.size as u32,
-            height: icon.size as u32,
+            width: width as u32,
+            height: height as u32,
         };
+        let part = part.map(|p| p.rect());
         let properties = D2D1_BITMAP_PROPERTIES {
             pixelFormat: PIXELS,
             dpiX: 96.0,
@@ -399,8 +428,8 @@ impl Page<'_> {
         unsafe {
             let bitmap = self.target.CreateBitmap(
                 size,
-                Some(icon.pixels.as_ptr().cast()),
-                icon.size as u32 * 4,
+                Some(pixels.as_ptr().cast()),
+                width as u32 * 4,
                 &properties,
             )?;
             self.target.DrawBitmap(
@@ -408,7 +437,7 @@ impl Page<'_> {
                 Some(&area.rect()),
                 opacity,
                 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                None,
+                part.as_ref().map(|p| p as *const _),
             );
         }
         Ok(())
@@ -521,9 +550,43 @@ impl Page<'_> {
         };
         unsafe {
             let shape = self.painter.d2d.CreateRoundedRectangleGeometry(&shape)?;
+            self.masked(area, shape.cast()?, draw)
+        }
+    }
+
+    /// Draws only in the room around an area with round corners.
+    pub fn around(
+        &self,
+        area: Area,
+        radius: f32,
+        room: Area,
+        draw: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let hole = D2D1_ROUNDED_RECT {
+            rect: area.rect(),
+            radiusX: radius,
+            radiusY: radius,
+        };
+        let d2d = &self.painter.d2d;
+        unsafe {
+            let hole = d2d.CreateRoundedRectangleGeometry(&hole)?.cast()?;
+            let room_shape = d2d.CreateRectangleGeometry(&room.rect())?.cast()?;
+            let both = [Some(room_shape), Some(hole)];
+            let ring = d2d.CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, &both)?;
+            self.masked(room, ring.cast()?, draw)
+        }
+    }
+
+    fn masked(
+        &self,
+        area: Area,
+        shape: ID2D1Geometry,
+        draw: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        unsafe {
             let mut layer = D2D1_LAYER_PARAMETERS {
                 contentBounds: area.rect(),
-                geometricMask: std::mem::ManuallyDrop::new(Some(shape.cast()?)),
+                geometricMask: std::mem::ManuallyDrop::new(Some(shape)),
                 maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 maskTransform: Matrix3x2::identity(),
                 opacity: 1.0,
@@ -602,6 +665,30 @@ mod tests {
         assert!(lines.height > 2.0 * cut.height);
         let two = p.text(text, plain(12.0), 80.0, Wrap::Two).unwrap();
         assert!(two.height > cut.height && two.height <= 2.1 * cut.height);
+    }
+
+    #[test]
+    fn a_hole_stays_empty_and_a_picture_is_cut_at_its_ends() {
+        let whole = Area::new(0.0, 0.0, 40.0, 40.0);
+        let image = Image {
+            pixels: [
+                vec![0xFF00_0000; 10],
+                vec![u32::MAX; 20],
+                vec![0xFF00_0000; 10],
+            ]
+            .concat(),
+            width: 1,
+            height: 40,
+        };
+        let pixels = painter()
+            .paint(40, 40, 1.0, |page| {
+                page.around(whole.inset(10.0), 0.0, whole, || page.fill(whole, 0.0, INK))?;
+                page.cover(&image, Area::new(0.0, 0.0, 1.0, 1.0), 1.0)
+            })
+            .unwrap();
+        let at = |x: usize, y: usize| pixels[y * 40 + x];
+        assert_eq!((at(5, 20), at(20, 20)), (0xFF1A_1A1A, 0));
+        assert_eq!(at(0, 0), u32::MAX);
     }
 
     #[test]

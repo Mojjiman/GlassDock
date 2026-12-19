@@ -48,6 +48,8 @@ pub const UPDATE_NEWS: u32 = WM_APP + 12;
 /// Posted by the settings window.
 pub const SETTINGS_ASKED: u32 = WM_APP + 13;
 const CLASS: PCWSTR = w!("GlassDock.Rust");
+/// Where a window keeps its margin.
+const MARGIN: WINDOW_LONG_PTR_INDEX = WINDOW_LONG_PTR_INDEX(0);
 
 /// What a window is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -270,6 +272,8 @@ pub fn register() -> Result<()> {
             hInstance: GetModuleHandleW(None)?.into(),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             lpszClassName: CLASS,
+            // For `set_margin`.
+            cbWndExtra: size_of::<isize>() as i32,
             ..Default::default()
         };
         match RegisterClassW(&class) {
@@ -303,6 +307,22 @@ pub fn create(role: Role, name: &str, style: WINDOW_EX_STYLE, owner: Option<HWND
         }
         Ok(hwnd)
     }
+}
+
+/// So many pixels at the window's ends show no more than a shadow: clicks there go to the dock below.
+pub fn set_margin(hwnd: HWND, margin: i32) {
+    unsafe { SetWindowLongPtrW(hwnd, MARGIN, margin as isize) };
+}
+
+fn in_margin(hwnd: HWND, at: isize) -> bool {
+    let margin = unsafe { GetWindowLongPtrW(hwnd, MARGIN) } as i32;
+    let mut whole = RECT::default();
+    if margin == 0 || unsafe { GetWindowRect(hwnd, &mut whole) }.is_err() {
+        return false;
+    }
+    let (x, y) = (at as i16 as i32, (at >> 16) as i16 as i32);
+    let inside = |from: i32, to: i32, at: i32| (from + margin..to - margin).contains(&at);
+    !(inside(whole.left, whole.right, x) && inside(whole.top, whole.bottom, y))
 }
 
 /// Drawn by the compositor only, above everything and never in front.
@@ -472,6 +492,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM)
         // A click on the dock must not take the focus: "click the app in front to minimize it" relies on it.
         WM_MOUSEACTIVATE if !matches!(role, Role::Flyout | Role::Edit) && !KEYBOARD.get() => {
             return LRESULT(MA_NOACTIVATE as isize);
+        }
+        WM_NCHITTEST if role == Role::Flyout && in_margin(hwnd, l.0) => {
+            return LRESULT(HTTRANSPARENT as isize);
         }
         WM_MOUSEMOVE => {
             track(hwnd);

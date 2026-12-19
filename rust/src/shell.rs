@@ -114,6 +114,38 @@ pub fn pick_folder(owner: HWND) -> Result<Option<String>> {
     }
 }
 
+/// The program's own icon.
+pub fn logo() -> Picture {
+    let program = std::env::current_exe().inspect_err(|e| log::warn(format!("no logo: {e}")));
+    let file = program.map_or(String::new(), |p| p.to_string_lossy().into_owned());
+    Picture::Single(vec![Source::Resource(file, 0)])
+}
+
+/// The text on the clipboard, if that is what is there.
+pub fn pasted_text(owner: HWND) -> Option<String> {
+    use windows::Win32::System::DataExchange::*;
+    use windows::Win32::System::Memory::*;
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    unsafe {
+        OpenClipboard(owner)
+            .inspect_err(|e| log::debug(format!("the clipboard is in use: {e}")))
+            .ok()?;
+        let text = GetClipboardData(CF_UNICODETEXT.0 as u32)
+            .ok()
+            .and_then(|data| {
+                let memory = HGLOBAL(data.0);
+                let from = GlobalLock(memory);
+                let text = (!from.is_null()).then(|| PCWSTR(from.cast()).to_string());
+                let _ = GlobalUnlock(memory);
+                text?.ok()
+            });
+        if let Err(e) = CloseClipboard() {
+            log::debug(format!("closing the clipboard: {e}"));
+        }
+        text
+    }
+}
+
 /// Puts text on the clipboard.
 pub fn copy_text(owner: HWND, text: &str) -> Result<()> {
     use windows::Win32::System::DataExchange::*;
