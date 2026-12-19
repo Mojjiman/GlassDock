@@ -9,12 +9,8 @@ use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAtt
 use windows::Win32::Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-const SHELL: [&str; 4] = [
-    "Progman",
-    "WorkerW",
-    "Shell_TrayWnd",
-    "Shell_SecondaryTrayWnd",
-];
+const TASKBARS: [&str; 2] = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
+const DESKTOP: [&str; 2] = ["Progman", "WorkerW"];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Behind {
@@ -63,6 +59,11 @@ unsafe extern "system" fn see(window: HWND, search: LPARAM) -> BOOL {
         if owner == search.own {
             return true.into();
         }
+        // Win+D lifts the desktop over the windows and leaves them as they are. From the top down, whatever comes
+        // after the desktop is out of sight.
+        if DESKTOP.contains(&class(window).as_str()) && reaches(window, search.pill) {
+            return false.into();
+        }
         if !search.maximized && IsZoomed(window).as_bool() {
             search.maximized =
                 MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) == search.monitor;
@@ -80,6 +81,10 @@ fn covers(window: HWND, pill: Rect) -> bool {
     if WINDOW_EX_STYLE(style).contains(WS_EX_TRANSPARENT) {
         return false;
     }
+    reaches(window, pill) && !TASKBARS.contains(&class(window).as_str())
+}
+
+fn reaches(window: HWND, place: Rect) -> bool {
     let mut frame = RECT::default();
     let size = size_of::<RECT>() as u32;
     let known = unsafe {
@@ -90,7 +95,5 @@ fn covers(window: HWND, pill: Rect) -> bool {
             size,
         )
     };
-    known.is_ok()
-        && Rect::from(frame).common(pill).is_some()
-        && !SHELL.contains(&class(window).as_str())
+    known.is_ok() && Rect::from(frame).common(place).is_some()
 }
