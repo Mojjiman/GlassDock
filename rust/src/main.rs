@@ -28,6 +28,7 @@ mod audio;
 mod band;
 mod behind;
 mod bench;
+mod board;
 mod canvas;
 mod crash;
 mod dock;
@@ -49,7 +50,6 @@ mod lens;
 mod log;
 mod look;
 mod media;
-mod menu;
 mod metrics;
 mod motion;
 mod mouse;
@@ -57,6 +57,7 @@ mod pages;
 mod paint;
 mod pins;
 mod popup;
+mod preview;
 mod rename;
 mod report;
 mod sampler;
@@ -78,10 +79,10 @@ mod widgets;
 mod window;
 
 use app::{App, pump};
+use board::Board;
 use dock::Ground;
 use pages::UpdateCard;
 use settings::{Settings, Store};
-use settings_window::Board;
 use std::time::{Duration, Instant};
 use window::Word;
 use windows::System::DispatcherQueueController;
@@ -314,11 +315,12 @@ fn settings_page(settings: Settings, file: &str, page: usize, dark: bool) -> Res
     };
     let mut board = Board::new(settings, update)?;
     board.turn_to(page, 0.0, dark);
+    board.load();
     let px = |dip: f32| (dip * SCALE) as i32;
-    let width = px(settings_window::SIZE.0);
+    let width = px(board::SIZE.0);
     // Drawn once to learn how long the page is.
-    board.render(width, px(settings_window::SIZE.1), SCALE)?;
-    let height = px(board.content().max(settings_window::SIZE.1));
+    board.render(width, px(board::SIZE.1), SCALE)?;
+    let height = px(board.length().max(board::SIZE.1));
     let pixels = board.render(width, height, SCALE)?;
     write_bitmap(file, width, height, &pixels)
 }

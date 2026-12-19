@@ -171,7 +171,7 @@ pub struct Dock {
     unfolded: bool,
     input_at: Rect,
     labels: bool,
-    animations: bool,
+    pub animations: bool,
     pub presence: Presence,
     /// The dock can slide off its edge, so its window reaches that far.
     slides: bool,
@@ -587,13 +587,14 @@ impl Dock {
         )
     }
 
-    pub fn flyout(&self, place: Place) -> Result<Flyout> {
+    pub fn flyout(&self, place: Place, owner: Option<HWND>) -> Result<Flyout> {
         Flyout::new(
             &self.compositor,
             &self.canvas,
             &self.painter,
             &self.look,
             place,
+            owner,
         )
     }
 

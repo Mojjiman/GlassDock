@@ -3,6 +3,7 @@
 
 use crate::lens::{self, Lens, Rect};
 use crate::log;
+use crate::paint::Image;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Imaging::*;
@@ -43,6 +44,29 @@ pub fn lens(monitor: Rect, band: Rect, radius: f32, scale: f32) -> Lens {
         height,
         radius,
         scale,
+    }
+}
+
+/// The whole wallpaper of this monitor, this many pixels wide.
+pub fn small(monitor: Rect, width: i32) -> Image {
+    let wallpaper = find(monitor);
+    let height = (width * monitor.height() / monitor.width().max(1)).max(1);
+    let mut pixels = vec![wallpaper.background; (width * height) as usize];
+    // Copies and pictures across all screens would need the places of those; this only has to look alike.
+    let position = match wallpaper.position {
+        own @ (DWPOS_FIT | DWPOS_STRETCH) => own,
+        _ => DWPOS_FILL,
+    };
+    let room = Rect::sized(width, height);
+    if let Some(path) = &wallpaper.path
+        && let Err(e) = draw(&mut pixels, room, path, position, room)
+    {
+        log::warn(format!("no small wallpaper from {}: {e}", path.display()));
+    }
+    Image {
+        pixels,
+        width,
+        height,
     }
 }
 

@@ -73,8 +73,7 @@ impl Item {
 
     pub fn picture(&self) -> Picture {
         if let Some(group) = self.pin.as_ref().filter(|p| p.is_group()) {
-            let shown = group.children.iter().take(COLLAGE_ITEMS);
-            return Picture::Collage(shown.map(pin_sources).collect());
+            return pin_picture(group);
         }
         if !self.inside.is_empty() {
             let shown = self.inside.iter().cloned();
@@ -90,6 +89,15 @@ impl Item {
         }
         Picture::Single(sources)
     }
+}
+
+/// What a pin looks like when nothing of it is open.
+pub fn pin_picture(pin: &Pin) -> Picture {
+    if pin.is_group() {
+        let shown = pin.children.iter().take(COLLAGE_ITEMS);
+        return Picture::Collage(shown.map(pin_sources).collect());
+    }
+    Picture::Single(pin_sources(pin))
 }
 
 pub fn pin_sources(pin: &Pin) -> Vec<Source> {

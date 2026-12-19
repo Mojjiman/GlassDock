@@ -188,6 +188,19 @@ impl Widget {
         }
     }
 
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Self::Media => "\u{E8D6}",
+            Self::Volume => "\u{E767}",
+            Self::Cpu => "\u{E950}",
+            Self::Memory => "\u{E964}",
+            Self::Network => NETWORK,
+            Self::Ai => "\u{E99A}",
+            Self::Battery => "\u{E83F}",
+            Self::Mouse => "\u{E962}",
+        }
+    }
+
     pub fn description(self) -> &'static str {
         match self {
             Self::Media => {
