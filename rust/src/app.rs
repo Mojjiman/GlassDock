@@ -4,6 +4,7 @@ use crate::activate::{Activator, front};
 use crate::apps::{self, Item};
 use crate::crash::guard;
 use crate::dock::{Dock, Ground, Hit, Kind};
+use crate::flyout::drag_distance;
 use crate::images::Images;
 use crate::json::Value;
 use crate::launch::{Job, Launcher};
@@ -441,6 +442,7 @@ impl App {
             },
             Event::Held(held) => self.hold_files(held),
             Event::Named(keep) => self.named(keep),
+            Event::Click(id, at) => self.point_at(id, at),
             Event::Message {
                 role,
                 hwnd,
@@ -648,7 +650,7 @@ impl App {
             WM_LBUTTONDOWN => {
                 self.widgets.pressed = None;
                 // Start or search is open: closing it on the press lets it fade while the button is still held.
-                self.places.held = self.activator.dismiss_launcher();
+                self.activator.dismiss_launcher();
                 let closed = self.close_flyout()?;
                 self.leave_focus(false)?;
                 let hit = self.dock.hit(at);
@@ -656,20 +658,15 @@ impl App {
                     self.dock.scene.press(tile, true)?;
                 }
                 self.press = Some(Press { hit, at, closed });
-                unsafe { SetCapture(self.dock.input) };
             }
             WM_LBUTTONUP => {
-                if let Err(e) = unsafe { ReleaseCapture() } {
-                    log::warn(format!("letting go of the pointer failed: {e}"));
-                }
-                if std::mem::take(&mut self.places.held) {
-                    // Once the click has opened what it opens, which keeps the dock there by itself.
-                    set_timer(self.host, FULL, 1);
-                }
+                // Once the click has opened what it opens, which keeps the dock there by itself.
+                set_timer(self.host, FULL, 1);
                 if self.drag.is_some() {
                     return self.let_go(at);
                 }
                 let Some(press) = self.press.take() else {
+                    log::info("a click came to nothing: its press was lost");
                     return Ok(());
                 };
                 if let Hit::Tile(tile) = press.hit {
@@ -678,13 +675,26 @@ impl App {
                         Kind::App(app) => press.closed.as_ref() == Some(&self.items[app].key),
                         _ => press.closed.as_ref() == Some(&self.dock.elements[tile].key),
                     };
-                    if self.dock.hit(at) == press.hit && !again {
+                    let hit = self.dock.hit(at);
+                    // A growing icon can slip away from below a pointer that stays.
+                    let (dx, dy) = (at.x - press.at.x, at.y - press.at.y);
+                    let still =
+                        (dx as f32).hypot(dy as f32) < drag_distance() * self.dock.screen.scale;
+                    if (hit == press.hit || still) && !again {
                         return self.click(tile);
                     }
+                    let key = &self.dock.elements[tile].key;
+                    log::info(format!(
+                        "a click on {key} came to nothing: let go on {hit:?}, closed its own flyout: {again}"
+                    ));
                 }
             }
             // Alt+Tab or a lock screen can take the pointer away in the middle of a press.
             WM_CAPTURECHANGED => {
+                if self.press.is_some() {
+                    log::info("the pointer was taken away in the middle of a press");
+                    set_timer(self.host, FULL, 1);
+                }
                 if let Some(Press {
                     hit: Hit::Tile(tile),
                     ..
@@ -735,7 +745,9 @@ impl App {
         // A window can stay the active one after it was minimised.
         let front = (!unsafe { IsIconic(front) }.as_bool()).then_some(front.0 as isize);
         let windows: Vec<_> = item.windows.iter().map(|w| w.handle).collect();
-        match answer(&windows, front, cycle || self.store.now.cycle_windows) {
+        let answer = answer(&windows, front, cycle || self.store.now.cycle_windows);
+        log::info(format!("a click on {}: {answer:x?}", item.key));
+        match answer {
             Answer::Launch => return self.launch(app, false),
             Answer::Minimize(window) => minimize(window),
             Answer::Activate(window) => self.activator.activate(window),
