@@ -44,8 +44,6 @@ pub(super) struct Places {
     fullscreen: Fullscreen,
     /// A full-screen program has the screen.
     pub full: bool,
-    /// A press on the dock closed Start; until the release the game behind it does not hide the dock.
-    pub held: bool,
     sensor: Option<HWND>,
     slid: bool,
     keep_until: Option<Instant>,
@@ -342,7 +340,9 @@ impl App {
 
     pub(super) fn check_full(&mut self) -> Result<()> {
         stop_timer(self.host, FULL);
-        let in_use = self.places.held || (self.shown.is_some() && !self.update_open());
+        // What a press closes can bring the game behind it to the front; a dock that hid then would lose the click.
+        let held = self.press.is_some() || self.drag.is_some();
+        let in_use = held || (self.shown.is_some() && !self.update_open());
         let screen = self.dock.screen;
         let full = self
             .places

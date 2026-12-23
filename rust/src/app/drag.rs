@@ -482,7 +482,9 @@ impl App {
                 let pin = item.to_pin();
                 self.change(|all| pins::insert(all, lands, pin))?
             }
-            _ => {}
+            _ => log::info(format!(
+                "{key} was pulled, not clicked, and stays where it was"
+            )),
         }
         self.settle(&key, was)
     }

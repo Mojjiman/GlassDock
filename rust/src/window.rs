@@ -127,6 +127,8 @@ pub enum Event {
         w: usize,
         l: isize,
     },
+    /// A button on the dock went down or up, and where.
+    Click(u32, POINT),
     Timer(usize),
     /// The shell's word about a window: an HSHELL code and the window.
     Shell(u32, isize),
@@ -461,6 +463,15 @@ fn track(hwnd: HWND) {
     }
 }
 
+/// Where the pointer was when the message in hand came about.
+fn message_place() -> POINT {
+    let at = unsafe { GetMessagePos() };
+    POINT {
+        x: at as i16 as i32,
+        y: (at >> 16) as i16 as i32,
+    }
+}
+
 unsafe extern "system" fn window_proc(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let default = || unsafe { DefWindowProcW(hwnd, id, w, l) };
     let Some(role) = Role::of(hwnd) else {
@@ -503,6 +514,19 @@ unsafe extern "system" fn window_proc(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM)
         WM_MOUSELEAVE => {
             TRACKED.set(0);
             push(message);
+        }
+        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP if role == Role::Input => {
+            // A busy dock comes to the message late: by then the pointer is elsewhere, and letting go there would
+            // go unheard.
+            if id == WM_LBUTTONDOWN {
+                unsafe { SetCapture(hwnd) };
+            }
+            push(Event::Click(id, message_place()));
+            if id == WM_LBUTTONUP
+                && let Err(e) = unsafe { ReleaseCapture() }
+            {
+                log::warn(format!("letting go of the pointer failed: {e}"));
+            }
         }
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN
         | WM_MBUTTONUP | WM_MOUSEWHEEL | WM_CAPTURECHANGED | WM_KEYDOWN | WM_CHAR | WM_HOTKEY
